@@ -355,10 +355,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
         if (_exchange != null) Text('1 USD = ${_money(_exchange!.usdToKhr, "KHR")}',
           style: const TextStyle(color: muted, fontSize: 12)),
         if (_exchangeError != null) Text(_exchangeError!, style: const TextStyle(color: red, fontSize: 12)),
-        if (_secondaryCurrency != null) Align(alignment: Alignment.centerRight,
-          child: TextButton(onPressed: _exchangeLoading ? null : _loadExchange, child: const Text('Refresh rate'))),
-        const SizedBox(height: 12),
-        const Text('Checkout disabled. Tax and pricing rules not validated.', style: TextStyle(color: muted, fontSize: 12)),
+
       ]))),
       const SizedBox(height: 60, child: FilledButton(onPressed: null,
         child: Text('PAYMENT (F8)', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)))),
