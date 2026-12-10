@@ -4,7 +4,8 @@ import '../../core/server_config.dart';
 import '../../core/theme.dart';
 import 'auth_service.dart';
 import 'auth_session.dart';
-import '../pos/pos_profile_page.dart';
+import '../pos/pos_bootstrap.dart';
+import '../pos/pos_workspace.dart';
 
 class LoginPage extends StatefulWidget {
   const LoginPage({super.key, required this.onDemo});
@@ -70,8 +71,12 @@ class _LoginPageState extends State<LoginPage> {
       }
       if (!mounted) return;
       final activeSession = session;
+      final setup = await PosBootstrap.load(activeSession);
+      if (!mounted) return;
       await Navigator.of(context).push<void>(
-        MaterialPageRoute(builder: (_) => PosProfilePage(session: activeSession)),
+        MaterialPageRoute(
+          builder: (_) => PosWorkspace(session: activeSession, setup: setup),
+        ),
       );
     } on FormatException catch (error) {
       if (mounted) setState(() => _error = error.message.toString());
