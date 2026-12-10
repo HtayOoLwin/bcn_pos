@@ -18,14 +18,27 @@ class PosBootstrap {
   final List<String> payments;
   final String? openingEntry;
 
-  static Future<PosBootstrap> load(AuthSession session) async {
+  static Future<PosBootstrapResult> load(AuthSession session, {String? profileName}) async {
     try {
       final response = await session.client.get<Map<String, dynamic>>(
         'api/method/bcn_pos_bootstrap',
+        queryParameters: {if (profileName != null) 'pos_profile': profileName},
       );
       final data = response.data?['message'];
       if (data is! Map || data['user'] != session.user) {
         throw const FormatException('Invalid POS configuration or user session.');
+      }
+      if (data['requires_profile_selection'] == true) {
+        final rows = data['profiles'];
+        if (profileName != null || rows is! List) {
+          throw const FormatException('Invalid POS Profile selection response.');
+        }
+        final options = rows.whereType<Map>().map(PosProfileOption.fromMap).toList();
+        if (options.length < 2 || options.any((item) => item.name.isEmpty || item.company.isEmpty) ||
+            options.map((item) => item.name).toSet().length != options.length) {
+          throw const FormatException('Invalid assigned POS Profiles.');
+        }
+        return PosBootstrapResult(options: options);
       }
       String requiredField(String key) {
         final value = data[key];
@@ -36,6 +49,9 @@ class PosBootstrap {
       }
       final profile = requiredField('pos_profile');
       final company = requiredField('company');
+      if (profileName != null && profile != profileName) {
+        throw const FormatException('POS Profile changed. Sign in again.');
+      }
       final rows = data['payments'];
       if (rows is! List) {
         throw const FormatException('Invalid POS payment configuration.');
@@ -59,7 +75,7 @@ class PosBootstrap {
       if (requiredOpening != (openingName == null)) {
         throw const FormatException('Inconsistent POS Opening Entry status.');
       }
-      return PosBootstrap(
+      return PosBootstrapResult(setup: PosBootstrap(
         user: session.user,
         profile: profile,
         company: company,
@@ -69,7 +85,7 @@ class PosBootstrap {
         customer: data['customer']?.toString() ?? '',
         payments: List.unmodifiable(payments),
         openingEntry: openingName,
-      );
+      ));
     } on DioException catch (error) {
       final status = error.response?.statusCode;
       if (status == 401 || status == 403) {
@@ -81,4 +97,29 @@ class PosBootstrap {
       throw FormatException('POS setup failed (HTTP ${status ?? "network"}). Check the API and POS Profile.');
     }
   }
+}
+
+class PosProfileOption {
+  const PosProfileOption({
+    required this.name,
+    required this.company,
+    required this.warehouse,
+    required this.isDefault,
+  });
+
+  final String name, company, warehouse;
+  final bool isDefault;
+
+  factory PosProfileOption.fromMap(Map<dynamic, dynamic> data) => PosProfileOption(
+    name: data['name']?.toString() ?? '',
+    company: data['company']?.toString() ?? '',
+    warehouse: data['warehouse']?.toString() ?? '',
+    isDefault: data['default'] == 1 || data['default'] == true,
+  );
+}
+
+class PosBootstrapResult {
+  const PosBootstrapResult({this.setup, this.options = const []});
+  final PosBootstrap? setup;
+  final List<PosProfileOption> options;
 }
