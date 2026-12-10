@@ -4,6 +4,8 @@ import 'package:decimal/decimal.dart';
 import '../../core/theme.dart';
 import '../auth/auth_session.dart';
 import 'live_catalog.dart';
+import 'live_customer.dart';
+import 'package:intl/intl.dart';
 import 'pos_bootstrap.dart';
 import 'pos_widgets.dart';
 import 'models.dart';
@@ -23,6 +25,51 @@ class _LiveCartPageState extends State<LiveCartPage> {
   final _query = TextEditingController();
   final _focus = FocusNode();
   final _customerQuery = TextEditingController();
+  late final _customerService = LiveCustomerService(widget.session, widget.setup.currency);
+  late Customer _customer = Customer(widget.setup.customer,
+      widget.setup.customer.isEmpty ? 'Customer not configured' : widget.setup.customer,
+      '', widget.setup.currency, '', '');
+
+  @override
+  void initState() {
+    super.initState();
+    _loadDefaultCustomer();
+  }
+
+  Future<void> _loadDefaultCustomer() async {
+    try {
+      final customer = await _customerService.getDefault(widget.setup.customer);
+      if (mounted && customer != null && !_busy && _customer.code == widget.setup.customer) {
+        setState(() => _customer = customer);
+      }
+    } catch (_) {
+      // Default customer details may be unavailable; manual selection remains available.
+    }
+  }
+
+  Future<void> _chooseCustomer() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final selected = await showDialog<Customer>(
+        context: context,
+        builder: (_) => LiveCustomerDialog(service: _customerService, initial: _customerQuery.text),
+      );
+      if (!mounted || selected == null) return;
+      setState(() {
+        _customer = selected;
+        _customerQuery.clear();
+        _status = selected.currency == widget.setup.currency
+            ? 'Customer: ${selected.name}'
+            : 'Customer selected. Cart remains in POS price-list currency until exchange-rate integration.';
+      });
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+        _focus.requestFocus();
+      }
+    }
+  }
   int _page = 0, _pageSize = 5, _selected = -1;
   int get _pages => _cart.isEmpty ? 1 : (_cart.length / _pageSize).ceil();
   int get _qty => _cart.fold(0, (sum, row) => sum + row.qty);
@@ -157,8 +204,8 @@ class _LiveCartPageState extends State<LiveCartPage> {
         _heading('ITEM DESCRIPTION', 30),
         _heading('UOM', 10),
         _heading('QTY', 20, align: Alignment.center),
-        _heading('PRICE / $currency', 15, align: Alignment.centerRight),
-        _heading('AMOUNT / $currency', 16, align: Alignment.centerRight),
+        _heading('PRICE / ${_symbol(currency)}', 15, align: Alignment.centerRight),
+        _heading('AMOUNT / ${_symbol(currency)}', 16, align: Alignment.centerRight),
         _heading('', 5),
       ])),
       Expanded(child: visible.isEmpty
@@ -185,8 +232,8 @@ class _LiveCartPageState extends State<LiveCartPage> {
                     Text('${row.qty}', style: const TextStyle(fontWeight: FontWeight.bold)),
                     IconButton(onPressed: _busy ? null : () => _quantity(i, row.qty + 1), icon: const Icon(Icons.add, size: 18)),
                   ])), 20, align: Alignment.center),
-                  _cell(Text('${row.item.rate}'), 15, align: Alignment.centerRight),
-                  _cell(Text('${_amount(row.item, row.qty)}', style: const TextStyle(fontWeight: FontWeight.bold)), 16, align: Alignment.centerRight),
+                  _cell(Text(_money(row.item.rate, currency)), 15, align: Alignment.centerRight),
+                  _cell(Text(_money(_amount(row.item, row.qty), currency), style: const TextStyle(fontWeight: FontWeight.bold)), 16, align: Alignment.centerRight),
                   _cell(FittedBox(child: IconButton(onPressed: _busy ? null : () => _quantity(i, 0), icon: const Icon(Icons.close, color: red))), 5),
                 ]),
               ),
@@ -216,7 +263,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
       Expanded(child: SingleChildScrollView(child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         const Text('PAYMENT SUMMARY', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
         const SizedBox(height: 8),
-        for (final row in [('Subtotal', '$currency $_total'), ('Discount', 'Pending'), ('Additional Tax', 'Pending')])
+        for (final row in [('Subtotal', _money(_total, currency)), ('Discount', 'Pending'), ('Additional Tax', 'Pending')])
           Padding(padding: const EdgeInsets.symmetric(vertical: 7), child: Row(children: [
             Text(row.$1, style: const TextStyle(color: muted)),
             const Spacer(),
@@ -225,7 +272,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
         const Divider(height: 24),
         Text('ESTIMATED TOTAL · $currency', style: const TextStyle(color: muted)),
         FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerRight,
-          child: Text('$currency $_total', style: const TextStyle(fontSize: 54, color: green, fontWeight: FontWeight.bold))),
+          child: Text(_money(_total, currency), style: const TextStyle(fontSize: 54, color: green, fontWeight: FontWeight.bold))),
         const SizedBox(height: 12),
         const Text('Checkout disabled. Tax and pricing rules not validated.', style: TextStyle(color: muted, fontSize: 12)),
       ]))),
@@ -243,22 +290,21 @@ class _LiveCartPageState extends State<LiveCartPage> {
   @override
   Widget build(BuildContext context) {
     final setup = widget.setup;
-    final customer = Customer(setup.customer, setup.customer.isEmpty ? 'Customer not configured' : setup.customer,
-      '', setup.currency, '', '');
     final actions = <(String, VoidCallback?)>[
       ('F2 Search', _busy ? null : _search),
       ('F3 Qty', _busy || _selected < 0 ? null : _editQuantity),
-      ('F4 Hold', null), ('F5 Recall', null), ('F6 Customer', null),
+      ('F4 Hold', null), ('F5 Recall', null), ('F6 Customer', _busy ? null : _chooseCustomer),
       ('F7 Discount', null), ('F9 History', null), ('F10 Reprint', null),
     ];
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.f2): () { if (!_busy) _search(); },
         const SingleActivator(LogicalKeyboardKey.f3): _editQuantity,
+        const SingleActivator(LogicalKeyboardKey.f6): _chooseCustomer,
       },
       child: Focus(
         child: Scaffold(body: Column(children: [
-          PosHeader(customer: customer, onCustomer: null, branch: setup.profile,
+          PosHeader(customer: _customer, onCustomer: _busy ? null : _chooseCustomer, branch: setup.profile,
             operatorLabel: '● Live | ${widget.session.fullName}', onExit: _busy ? null : _exit, exitLabel: 'Sign Out'),
           Expanded(child: Padding(
             padding: const EdgeInsets.fromLTRB(22, 16, 22, 10),
@@ -270,7 +316,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
                 const SizedBox(width: 15),
                 Expanded(flex: 3, child: SearchBarBox(controller: _customerQuery,
                   hint: 'Customer QR / Phone / Code', icon: Icons.person_search,
-                  button: 'Find (F6)', onSearch: null)),
+                  button: 'Find (F6)', onSearch: _busy ? null : _chooseCustomer)),
               ]),
               if (_busy) const LinearProgressIndicator(),
               const SizedBox(height: 14),
@@ -345,7 +391,7 @@ class _ItemResultsState extends State<_ItemResults> {
             enabled: enabled && !_busy,
             title: Text(item.name),
             subtitle: Text('${item.code} | ${item.uom} | Stock: ${item.stock ?? "Unknown"}${enabled ? "" : " | Missing or incompatible price"}'),
-            trailing: Text('${item.currency} ${item.rate ?? "—"}'),
+            trailing: Text(_money(item.rate, item.currency)),
             onTap: enabled && !_busy ? () => Navigator.pop(context, item) : null,
           );
         })),
@@ -356,4 +402,25 @@ class _ItemResultsState extends State<_ItemResults> {
       TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
     ],
   );
+}
+
+String _symbol(String currency) => switch (currency) {
+  'USD' => r'$',
+  'KHR' => '៛',
+  'MMK' => 'K',
+  'THB' => '฿',
+  'EUR' => '€',
+  'GBP' => '£',
+  _ => currency,
+};
+
+String _money(Object? value, String currency) {
+  if (value == null) return '—';
+  final amount = num.tryParse(value.toString());
+  if (amount == null || !amount.isFinite) return '—';
+  return NumberFormat.currency(
+    locale: 'en_US',
+    name: currency,
+    symbol: _symbol(currency),
+  ).format(amount);
 }
