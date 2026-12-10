@@ -9,9 +9,14 @@ class PosHeader extends StatelessWidget {
     super.key,
     required this.customer,
     required this.onCustomer,
+    this.branch = 'Branch 01 / Counter 01',
+    this.operatorLabel = '● Local demo   |   Cashier 01',
+    this.onExit,
+    this.exitLabel = 'Exit',
   });
   final Customer customer;
-  final VoidCallback onCustomer;
+  final VoidCallback? onCustomer, onExit;
+  final String branch, operatorLabel, exitLabel;
   @override
   Widget build(BuildContext context) => Container(
     height: 88,
@@ -21,11 +26,11 @@ class PosHeader extends StatelessWidget {
       children: [
         const Icon(Icons.shopping_cart, color: Colors.white, size: 40),
         const SizedBox(width: 16),
-        const Column(
+        Column(
           mainAxisAlignment: MainAxisAlignment.center,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
+            const Text(
               'BCN POS',
               style: TextStyle(
                 color: Colors.white,
@@ -34,8 +39,8 @@ class PosHeader extends StatelessWidget {
               ),
             ),
             Text(
-              'Branch 01 / Counter 01',
-              style: TextStyle(color: Colors.white),
+              branch,
+              style: const TextStyle(color: Colors.white),
             ),
           ],
         ),
@@ -90,10 +95,12 @@ class PosHeader extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 16),
-        const Text(
-          '● Local demo   |   Cashier 01',
-          style: TextStyle(color: Colors.white),
-        ),
+        Flexible(child: Text(operatorLabel, overflow: TextOverflow.ellipsis,
+          style: const TextStyle(color: Colors.white))),
+        if (onExit != null) ...[
+          const SizedBox(width: 12),
+          TextButton(onPressed: onExit, style: TextButton.styleFrom(foregroundColor: Colors.white), child: Text(exitLabel)),
+        ],
       ],
     ),
   );
@@ -114,7 +121,7 @@ class SearchBarBox extends StatelessWidget {
   final FocusNode? focus;
   final String hint, button;
   final IconData icon;
-  final VoidCallback onSearch;
+  final VoidCallback? onSearch;
   final bool primary;
   @override
   Widget build(BuildContext context) => Container(
@@ -133,11 +140,12 @@ class SearchBarBox extends StatelessWidget {
             controller: controller,
             focusNode: focus,
             autofocus: primary,
+            enabled: onSearch != null,
             decoration: InputDecoration(
               hintText: hint,
               border: InputBorder.none,
             ),
-            onSubmitted: (_) => onSearch(),
+            onSubmitted: (_) => onSearch?.call(),
           ),
         ),
         OutlinedButton(onPressed: onSearch, child: Text(button)),
