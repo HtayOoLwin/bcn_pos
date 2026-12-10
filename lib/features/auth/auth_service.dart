@@ -11,10 +11,12 @@ class AuthService {
       followRedirects: false,
       headers: {'Accept': 'application/json'},
     ));
+    var stage = 'login';
     try {
       final response = await dio.post<Map<String, dynamic>>(
         'api/method/login',
         data: {'usr': username.trim(), 'pwd': password},
+        options: Options(contentType: Headers.formUrlEncodedContentType),
       );
       final body = response.data;
       if (body?['message'] != 'Logged In') {
@@ -29,6 +31,7 @@ class AuthService {
       }
       dio.options.headers['Cookie'] = pairs.join('; ');
       try {
+        stage = 'session verification';
         final identity = await dio.get<Map<String, dynamic>>(
           'api/method/frappe.auth.get_logged_user',
         );
@@ -48,7 +51,29 @@ class AuthService {
     } on DioException catch (error) {
       final status = error.response?.statusCode;
       if (status == 401 || status == 403) {
-        throw const FormatException('Invalid credentials or access denied.');
+        final data = error.response?.data;
+        final type = data is Map ? data['exc_type'] : null;
+        final detail = type is String && RegExp(r'^[A-Za-z_][A-Za-z0-9_]{0,79}
+      if (status == 429) {
+        throw const FormatException('Too many attempts. Try again later.');
+      }
+      throw FormatException('Unable to complete $stage${status == null ? '' : ' (HTTP $status)'}. Check server address and network.');
+    } finally {
+      dio.close(force: true);
+    }
+  }
+}
+).hasMatch(type)
+            ? ' ($type)'
+            : '';
+        if (stage == 'session verification') {
+          throw FormatException('Login accepted but session verification failed: HTTP $status$detail.');
+        }
+        throw FormatException(
+          status == 401
+              ? 'Login rejected: HTTP 401$detail. Check username and password.'
+              : 'Login denied: HTTP 403$detail. Check account access, login restrictions or server security policy.',
+        );
       }
       if (status == 429) {
         throw const FormatException('Too many attempts. Try again later.');
