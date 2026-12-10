@@ -5,6 +5,9 @@ import '../../core/theme.dart';
 import '../auth/auth_session.dart';
 import 'live_catalog.dart';
 import 'pos_bootstrap.dart';
+import 'pos_widgets.dart';
+import 'models.dart';
+import 'pos_dialogs.dart';
 
 class LiveCartPage extends StatefulWidget {
   const LiveCartPage({super.key, required this.session, required this.setup});
@@ -19,6 +22,10 @@ class _LiveCartPageState extends State<LiveCartPage> {
   late final _catalog = LiveCatalog(widget.session, widget.setup);
   final _query = TextEditingController();
   final _focus = FocusNode();
+  final _customerQuery = TextEditingController();
+  int _page = 0, _pageSize = 5, _selected = -1;
+  int get _pages => _cart.isEmpty ? 1 : (_cart.length / _pageSize).ceil();
+  int get _qty => _cart.fold(0, (sum, row) => sum + row.qty);
   final _cart = <({LiveItem item, int qty})>[];
   bool _busy = false;
   String _status = 'Scan barcode or enter item code/name';
@@ -27,6 +34,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
   void dispose() {
     _query.dispose();
     _focus.dispose();
+    _customerQuery.dispose();
     super.dispose();
   }
 
@@ -71,6 +79,8 @@ class _LiveCartPageState extends State<LiveCartPage> {
               row.item.rate == picked.rate);
           final qty = index < 0 ? 1 : _cart.removeAt(index).qty + 1;
           _cart.insert(0, (item: picked, qty: qty));
+          _page = 0;
+          _selected = 0;
           _status = 'Added: ${picked.name}';
           _query.clear();
         });
@@ -92,8 +102,11 @@ class _LiveCartPageState extends State<LiveCartPage> {
       final row = _cart[index];
       if (qty <= 0) {
         _cart.removeAt(index);
+        _selected = -1;
+        if (_page >= _pages) _page = _pages - 1;
       } else {
         _cart[index] = (item: row.item, qty: qty);
+        _selected = index;
       }
     });
   }
@@ -117,104 +130,171 @@ class _LiveCartPageState extends State<LiveCartPage> {
     if (mounted) Navigator.of(context).pop();
   }
 
+  Future<void> _editQuantity() async {
+    final index = _selected;
+    if (_busy || index < 0 || index >= _cart.length) return;
+    final value = await numberDialog(context, 'Quantity', _cart[index].qty.toString());
+    if (mounted && value != null && index < _cart.length) {
+      _quantity(index, value);
+    }
+  }
+
+  Widget _cell(Widget child, int flex, {Alignment align = Alignment.centerLeft}) =>
+      Expanded(flex: flex, child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        child: Align(alignment: align, child: child),
+      ));
+
+  Widget _heading(String label, int flex, {Alignment align = Alignment.centerLeft}) =>
+      _cell(Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)), flex, align: align);
+
+  Widget _cartTable(String currency) {
+    final start = _page * _pageSize;
+    final visible = _cart.skip(start).take(_pageSize).toList();
+    return Panel(child: Column(children: [
+      Container(color: const Color(0xffe8ebef), height: 45, child: Row(children: [
+        _heading('#', 4),
+        _heading('ITEM DESCRIPTION', 30),
+        _heading('UOM', 10),
+        _heading('QTY', 20, align: Alignment.center),
+        _heading('PRICE / $currency', 15, align: Alignment.centerRight),
+        _heading('AMOUNT / $currency', 16, align: Alignment.centerRight),
+        _heading('', 5),
+      ])),
+      Expanded(child: visible.isEmpty
+        ? const Center(child: Text('Scan an item to begin a new sale.', style: TextStyle(color: muted)))
+        : ListView.builder(itemCount: visible.length, itemBuilder: (context, index) {
+            final row = visible[index];
+            final i = start + index;
+            return InkWell(
+              onTap: _busy ? null : () => setState(() => _selected = i),
+              child: Container(
+                color: _selected == i ? const Color(0xffe0f2e8)
+                    : index.isOdd ? const Color(0xfff7f8f9) : Colors.white,
+                padding: const EdgeInsets.symmetric(vertical: 10),
+                child: Row(children: [
+                  _cell(Text('${i + 1}'), 4),
+                  _cell(Column(mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(row.item.name),
+                      Text(row.item.code, style: const TextStyle(color: muted, fontSize: 11)),
+                    ]), 30),
+                  _cell(Text(row.item.uom), 10),
+                  _cell(FittedBox(fit: BoxFit.scaleDown, child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    IconButton(onPressed: _busy ? null : () => _quantity(i, row.qty - 1), icon: const Icon(Icons.remove, size: 18)),
+                    Text('${row.qty}', style: const TextStyle(fontWeight: FontWeight.bold)),
+                    IconButton(onPressed: _busy ? null : () => _quantity(i, row.qty + 1), icon: const Icon(Icons.add, size: 18)),
+                  ])), 20, align: Alignment.center),
+                  _cell(Text('${row.item.rate}'), 15, align: Alignment.centerRight),
+                  _cell(Text('${_amount(row.item, row.qty)}', style: const TextStyle(fontWeight: FontWeight.bold)), 16, align: Alignment.centerRight),
+                  _cell(FittedBox(child: IconButton(onPressed: _busy ? null : () => _quantity(i, 0), icon: const Icon(Icons.close, color: red))), 5),
+                ]),
+              ),
+            );
+          })),
+      const Divider(height: 1),
+      Padding(padding: const EdgeInsets.symmetric(horizontal: 10), child: Row(children: [
+        Text('Total Lines: ${_cart.length}'),
+        const SizedBox(width: 12),
+        Text('Total Qty: $_qty'),
+        const Spacer(),
+        DropdownButton<int>(value: _pageSize,
+          items: [5, 10, 20].map((n) => DropdownMenuItem(value: n, child: Text('$n'))).toList(),
+          onChanged: _busy ? null : (value) {
+            if (value != null) setState(() { _pageSize = value; _page = 0; });
+          }),
+        IconButton(onPressed: _busy || _page == 0 ? null : () => setState(() => _page--), icon: const Icon(Icons.chevron_left)),
+        Text('${_page + 1} / $_pages'),
+        IconButton(onPressed: _busy || _page + 1 >= _pages ? null : () => setState(() => _page++), icon: const Icon(Icons.chevron_right)),
+      ])),
+    ]));
+  }
+
+  Widget _summary(String currency) => Panel(child: Padding(
+    padding: const EdgeInsets.all(20),
+    child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Expanded(child: SingleChildScrollView(child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        const Text('PAYMENT SUMMARY', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 8),
+        for (final row in [('Subtotal', '$currency $_total'), ('Discount', 'Pending'), ('Additional Tax', 'Pending')])
+          Padding(padding: const EdgeInsets.symmetric(vertical: 7), child: Row(children: [
+            Text(row.$1, style: const TextStyle(color: muted)),
+            const Spacer(),
+            Text(row.$2, style: const TextStyle(fontWeight: FontWeight.bold)),
+          ])),
+        const Divider(height: 24),
+        Text('ESTIMATED TOTAL · $currency', style: const TextStyle(color: muted)),
+        FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerRight,
+          child: Text('$currency $_total', style: const TextStyle(fontSize: 54, color: green, fontWeight: FontWeight.bold))),
+        const SizedBox(height: 12),
+        const Text('Checkout disabled. Tax and pricing rules not validated.', style: TextStyle(color: muted, fontSize: 12)),
+      ]))),
+      const SizedBox(height: 60, child: FilledButton(onPressed: null,
+        child: Text('PAYMENT (F8)', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)))),
+      const SizedBox(height: 8),
+      const Row(children: [
+        Expanded(child: OutlinedButton(onPressed: null, child: Text('Hold Sale'))),
+        SizedBox(width: 8),
+        Expanded(child: OutlinedButton(onPressed: null, child: Text('Recall Sale (0)'))),
+      ]),
+    ]),
+  ));
+
   @override
   Widget build(BuildContext context) {
-    final currency = widget.setup.currency;
+    final setup = widget.setup;
+    final customer = Customer(setup.customer, setup.customer.isEmpty ? 'Customer not configured' : setup.customer,
+      '', setup.currency, '', '');
+    final actions = <(String, VoidCallback?)>[
+      ('F2 Search', _busy ? null : _search),
+      ('F3 Qty', _busy || _selected < 0 ? null : _editQuantity),
+      ('F4 Hold', null), ('F5 Recall', null), ('F6 Customer', null),
+      ('F7 Discount', null), ('F9 History', null), ('F10 Reprint', null),
+    ];
     return CallbackShortcuts(
-      bindings: {const SingleActivator(LogicalKeyboardKey.f2): () => _focus.requestFocus()},
-      child: Scaffold(
-        appBar: AppBar(
-          automaticallyImplyLeading: false,
-          backgroundColor: red,
-          foregroundColor: Colors.white,
-          title: Text('BCN POS | ${widget.setup.profile}'),
-          actions: [
-            Center(child: Text(widget.session.fullName)),
-            const SizedBox(width: 16),
-            TextButton(onPressed: _busy ? null : _exit,
-              style: TextButton.styleFrom(foregroundColor: Colors.white),
-              child: const Text('Back')),
-          ],
-        ),
-        body: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text('${widget.setup.company} | ${widget.setup.warehouse} | ${widget.setup.priceList} | $currency'),
-              const SizedBox(height: 8),
-              const Text('Live item preview — checkout disabled. Prices are preliminary; tax, stock and pricing rules are not validated.', style: TextStyle(color: muted)),
-              const SizedBox(height: 12),
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.f2): () { if (!_busy) _search(); },
+        const SingleActivator(LogicalKeyboardKey.f3): _editQuantity,
+      },
+      child: Focus(
+        child: Scaffold(body: Column(children: [
+          PosHeader(customer: customer, onCustomer: null, branch: setup.profile,
+            operatorLabel: '● Live | ${widget.session.fullName}', onExit: _busy ? null : _exit, exitLabel: 'Sign Out'),
+          Expanded(child: Padding(
+            padding: const EdgeInsets.fromLTRB(22, 16, 22, 10),
+            child: Column(children: [
               Row(children: [
-                Expanded(child: TextField(
-                  controller: _query, focusNode: _focus, autofocus: true,
-                  enabled: !_busy, onSubmitted: (_) => _search(),
-                  decoration: const InputDecoration(prefixIcon: Icon(Icons.qr_code_scanner),
-                    hintText: 'Scan Barcode / Item Code / Name'),
-                )),
-                const SizedBox(width: 10),
-                FilledButton(onPressed: _busy ? null : _search,
-                  child: const Text('Search (F2)')),
+                Expanded(flex: 7, child: SearchBarBox(controller: _query, focus: _focus,
+                  hint: 'Scan Barcode / Item Code / Name', icon: Icons.qr_code_scanner,
+                  button: 'Search', onSearch: _busy ? null : _search, primary: true)),
+                const SizedBox(width: 15),
+                Expanded(flex: 3, child: SearchBarBox(controller: _customerQuery,
+                  hint: 'Customer QR / Phone / Code', icon: Icons.person_search,
+                  button: 'Find (F6)', onSearch: null)),
               ]),
               if (_busy) const LinearProgressIndicator(),
-              const SizedBox(height: 12),
+              const SizedBox(height: 14),
               Expanded(child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                Expanded(flex: 7, child: Card(
-                  color: Colors.white,
-                  child: Column(children: [
-                    const Padding(padding: EdgeInsets.all(12), child: Row(children: [
-                      Expanded(flex: 4, child: Text('ITEM DESCRIPTION')),
-                      Expanded(child: Text('UOM')),
-                      Expanded(flex: 2, child: Text('QTY', textAlign: TextAlign.center)),
-                      Expanded(flex: 2, child: Text('PRICE', textAlign: TextAlign.right)),
-                      Expanded(flex: 2, child: Text('AMOUNT', textAlign: TextAlign.right)),
-                      SizedBox(width: 44),
-                    ])),
-                    const Divider(height: 1),
-                    Expanded(child: _cart.isEmpty
-                        ? const Center(child: Text('Scan an item to begin.'))
-                        : ListView.builder(itemCount: _cart.length, itemBuilder: (context, i) {
-                            final row = _cart[i];
-                            return Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                              child: Row(children: [
-                                Expanded(flex: 4, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                                  Text(row.item.name), Text(row.item.code, style: const TextStyle(color: muted, fontSize: 11)),
-                                ])),
-                                Expanded(child: Text(row.item.uom)),
-                                Expanded(flex: 2, child: FittedBox(fit: BoxFit.scaleDown, child: Row(children: [
-                                  IconButton(onPressed: () => _quantity(i, row.qty - 1), icon: const Icon(Icons.remove)),
-                                  Text('${row.qty}'),
-                                  IconButton(onPressed: () => _quantity(i, row.qty + 1), icon: const Icon(Icons.add)),
-                                ]))),
-                                Expanded(flex: 2, child: Text('${row.item.rate}', textAlign: TextAlign.right)),
-                                Expanded(flex: 2, child: Text('${_amount(row.item, row.qty)}', textAlign: TextAlign.right)),
-                                SizedBox(width: 44, child: IconButton(onPressed: () => _quantity(i, 0), icon: const Icon(Icons.close, color: red))),
-                              ]),
-                            );
-                          })),
-                  ]),
-                )),
-                const SizedBox(width: 12),
-                Expanded(flex: 3, child: Card(color: Colors.white, child: Padding(
-                  padding: const EdgeInsets.all(20),
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                    const Text('PAYMENT SUMMARY', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
-                    const SizedBox(height: 16),
-                    Text('Customer: ${widget.setup.customer.isEmpty ? "Not configured" : widget.setup.customer}'),
-                    const Divider(),
-                    Text('Subtotal · $currency'),
-                    FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerRight,
-                      child: Text('$_total', style: const TextStyle(fontSize: 48, fontWeight: FontWeight.bold, color: green))),
-                    const Spacer(),
-                    const FilledButton(onPressed: null, child: Text('PAYMENT — Pending integration')),
-                  ]),
-                ))),
+                Expanded(flex: 7, child: _cartTable(setup.currency)),
+                const SizedBox(width: 15),
+                Expanded(flex: 3, child: _summary(setup.currency)),
               ])),
-              const SizedBox(height: 8),
-              Text(_status),
-            ],
-          ),
-        ),
+              const SizedBox(height: 12),
+              Row(children: [
+                for (final action in actions)
+                  Expanded(child: Padding(padding: const EdgeInsets.symmetric(horizontal: 3),
+                    child: OutlinedButton(onPressed: action.$2, child: Text(action.$1, textAlign: TextAlign.center)))),
+              ]),
+              const SizedBox(height: 10),
+              Row(children: [
+                Expanded(child: Text('● Live / ${setup.warehouse} / ${setup.priceList}',
+                  overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, color: muted))),
+                Expanded(child: Text(_status, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, color: green))),
+                const Text('BCN POS · Live preview', style: TextStyle(fontSize: 12, color: muted)),
+              ]),
+            ]),
+          )),
+        ])),
       ),
     );
   }
