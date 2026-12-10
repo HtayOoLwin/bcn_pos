@@ -5,6 +5,7 @@ import '../../core/theme.dart';
 import '../auth/auth_session.dart';
 import 'live_catalog.dart';
 import 'live_customer.dart';
+import 'live_exchange.dart';
 import 'package:intl/intl.dart';
 import 'pos_bootstrap.dart';
 import 'pos_widgets.dart';
@@ -30,10 +31,74 @@ class _LiveCartPageState extends State<LiveCartPage> {
       widget.setup.customer.isEmpty ? 'Customer not configured' : widget.setup.customer,
       '', widget.setup.currency, '', '');
 
+  LiveExchange? _exchange;
+  bool _exchangeLoading = false;
+  String? _exchangeError;
+  String get _primaryCurrency => LiveExchange.supports(widget.setup.currency) &&
+      LiveExchange.supports(_customer.currency) ? _customer.currency : widget.setup.currency;
+  String? get _secondaryCurrency => switch (_primaryCurrency) {
+    'USD' => 'KHR',
+    'KHR' => 'USD',
+    _ => null,
+  };
+
+  Future<void> _loadExchange() async {
+    if (_exchangeLoading || !LiveExchange.supports(widget.setup.currency)) return;
+    setState(() {
+      _exchangeLoading = true;
+      _exchangeError = null;
+    });
+    try {
+      final exchange = await LiveExchange.load(widget.session);
+      if (mounted) setState(() => _exchange = exchange);
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _exchange = null;
+          _exchangeError = 'USD/KHR exchange rate unavailable. Check ERPNext Currency Exchange.';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _exchangeLoading = false);
+    }
+  }
+
+  Decimal? _converted(Decimal amount, String target) {
+    final source = widget.setup.currency;
+    if (target == source) return amount;
+    return _exchange?.convert(amount, source, target);
+  }
+
+  Widget _dualAmount(Decimal amount, {bool bold = false, bool large = false}) {
+    final secondary = _secondaryCurrency;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerRight,
+          child: Text(_money(_converted(amount, _primaryCurrency), _primaryCurrency),
+            style: TextStyle(fontSize: large ? 54 : null,
+              color: large ? green : null,
+              fontWeight: bold || large ? FontWeight.bold : FontWeight.normal)),
+        ),
+        if (secondary != null)
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerRight,
+            child: Text(_money(_converted(amount, secondary), secondary),
+              style: TextStyle(fontSize: large ? 22 : 11, color: muted)),
+          ),
+      ],
+    );
+  }
+
   @override
   void initState() {
     super.initState();
     _loadDefaultCustomer();
+    _loadExchange();
   }
 
   Future<void> _loadDefaultCustomer() async {
@@ -59,9 +124,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
       setState(() {
         _customer = selected;
         _customerQuery.clear();
-        _status = selected.currency == widget.setup.currency
-            ? 'Customer: ${selected.name}'
-            : 'Customer selected. Cart remains in POS price-list currency until exchange-rate integration.';
+        _status = 'Customer: ${selected.name}';
       });
     } finally {
       if (mounted) {
@@ -206,7 +269,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
   Widget _heading(String label, int flex, {Alignment align = Alignment.centerLeft}) =>
       _cell(Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)), flex, align: align);
 
-  Widget _cartTable(String currency) {
+  Widget _cartTable() {
     final start = _page * _pageSize;
     final visible = _cart.skip(start).take(_pageSize).toList();
     return Panel(child: Column(children: [
@@ -215,8 +278,8 @@ class _LiveCartPageState extends State<LiveCartPage> {
         _heading('ITEM DESCRIPTION', 30),
         _heading('UOM', 10),
         _heading('QTY', 20, align: Alignment.center),
-        _heading('PRICE / ${_symbol(currency)}', 15, align: Alignment.centerRight),
-        _heading('AMOUNT / ${_symbol(currency)}', 16, align: Alignment.centerRight),
+        _heading('PRICE\n${_primaryCurrency}${_secondaryCurrency == null ? "" : " / $_secondaryCurrency"}', 15, align: Alignment.centerRight),
+        _heading('AMOUNT\n${_primaryCurrency}${_secondaryCurrency == null ? "" : " / $_secondaryCurrency"}', 16, align: Alignment.centerRight),
         _heading('', 5),
       ])),
       Expanded(child: visible.isEmpty
@@ -243,8 +306,8 @@ class _LiveCartPageState extends State<LiveCartPage> {
                     Text('${row.qty}', style: const TextStyle(fontWeight: FontWeight.bold)),
                     IconButton(onPressed: _busy ? null : () => _quantity(i, row.qty + 1), icon: const Icon(Icons.add, size: 18)),
                   ])), 20, align: Alignment.center),
-                  _cell(Text(_money(row.item.rate, currency)), 15, align: Alignment.centerRight),
-                  _cell(Text(_money(_amount(row.item, row.qty), currency), style: const TextStyle(fontWeight: FontWeight.bold)), 16, align: Alignment.centerRight),
+                  _cell(_dualAmount(_amount(row.item, 1)), 15, align: Alignment.centerRight),
+                  _cell(_dualAmount(_amount(row.item, row.qty), bold: true), 16, align: Alignment.centerRight),
                   _cell(FittedBox(child: IconButton(onPressed: _busy ? null : () => _quantity(i, 0), icon: const Icon(Icons.close, color: red))), 5),
                 ]),
               ),
@@ -268,22 +331,32 @@ class _LiveCartPageState extends State<LiveCartPage> {
     ]));
   }
 
-  Widget _summary(String currency) => Panel(child: Padding(
+  Widget _summary() => Panel(child: Padding(
     padding: const EdgeInsets.all(20),
     child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Expanded(child: SingleChildScrollView(child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         const Text('PAYMENT SUMMARY', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
         const SizedBox(height: 8),
-        for (final row in [('Subtotal', _money(_total, currency)), ('Discount', 'Pending'), ('Additional Tax', 'Pending')])
+        Padding(padding: const EdgeInsets.symmetric(vertical: 7), child: Row(children: [
+          const Text('Subtotal', style: TextStyle(color: muted)),
+          const Spacer(),
+          Flexible(child: _dualAmount(_total, bold: true)),
+        ])),
+        for (final row in [('Discount', 'Pending'), ('Additional Tax', 'Pending')])
           Padding(padding: const EdgeInsets.symmetric(vertical: 7), child: Row(children: [
             Text(row.$1, style: const TextStyle(color: muted)),
             const Spacer(),
             Text(row.$2, style: const TextStyle(fontWeight: FontWeight.bold)),
           ])),
         const Divider(height: 24),
-        Text('ESTIMATED TOTAL · $currency', style: const TextStyle(color: muted)),
-        FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerRight,
-          child: Text(_money(_total, currency), style: const TextStyle(fontSize: 54, color: green, fontWeight: FontWeight.bold))),
+        Text('ESTIMATED TOTAL · $_primaryCurrency', style: const TextStyle(color: muted)),
+        _dualAmount(_total, large: true),
+        if (_exchangeLoading) const LinearProgressIndicator(),
+        if (_exchange != null) Text('1 USD = ${_money(_exchange!.usdToKhr, "KHR")}',
+          style: const TextStyle(color: muted, fontSize: 12)),
+        if (_exchangeError != null) Text(_exchangeError!, style: const TextStyle(color: red, fontSize: 12)),
+        if (_secondaryCurrency != null) Align(alignment: Alignment.centerRight,
+          child: TextButton(onPressed: _exchangeLoading ? null : _loadExchange, child: const Text('Refresh rate'))),
         const SizedBox(height: 12),
         const Text('Checkout disabled. Tax and pricing rules not validated.', style: TextStyle(color: muted, fontSize: 12)),
       ]))),
@@ -332,9 +405,9 @@ class _LiveCartPageState extends State<LiveCartPage> {
               if (_busy) const LinearProgressIndicator(),
               const SizedBox(height: 14),
               Expanded(child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                Expanded(flex: 7, child: _cartTable(setup.currency)),
+                Expanded(flex: 7, child: _cartTable()),
                 const SizedBox(width: 15),
-                Expanded(flex: 3, child: _summary(setup.currency)),
+                Expanded(flex: 3, child: _summary()),
               ])),
               const SizedBox(height: 12),
               Row(children: [
@@ -433,5 +506,6 @@ String _money(Object? value, String currency) {
     locale: 'en_US',
     name: currency,
     symbol: _symbol(currency),
+    decimalDigits: currency == 'KHR' ? 0 : null,
   ).format(amount);
 }
