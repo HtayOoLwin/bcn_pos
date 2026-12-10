@@ -290,11 +290,16 @@ class _ProfileDialog extends StatefulWidget {
 
 class _ProfileDialogState extends State<_ProfileDialog> {
   String? selected;
+  late final List<PosProfileOption> _ordered;
 
   @override
   void initState() {
     super.initState();
-    final defaults = widget.options.where((item) => item.isDefault).toList();
+    _ordered = [...widget.options]..sort((a, b) {
+      if (a.isDefault != b.isDefault) return a.isDefault ? -1 : 1;
+      return a.name.compareTo(b.name);
+    });
+    final defaults = _ordered.where((item) => item.isDefault).toList();
     if (defaults.length == 1) {
       selected = defaults.single.name;
     }
@@ -310,7 +315,7 @@ class _ProfileDialogState extends State<_ProfileDialog> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              for (final item in widget.options)
+              for (final item in _ordered)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
                   child: Material(
