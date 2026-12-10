@@ -99,38 +99,34 @@ class _LiveCartPageState extends State<LiveCartPage> {
   Future<void> _search() async {
     if (_busy) return;
     final term = _query.text.trim();
+    final cached = _catalog.cachedExact(term);
+    if (cached != null && _canAdd(cached)) {
+      _addItem(cached);
+      return;
+    }
     setState(() => _busy = true);
     try {
       final rows = await _catalog.search(term);
       if (!mounted) return;
-      final exact = rows.where((item) => term.isNotEmpty &&
-          [item.code, item.name, item.barcode].any(
-            (value) => value.toLowerCase() == term.toLowerCase(),
-          )).toList();
+      final exact = _catalog.exactMatch(term, rows);
       LiveItem? item;
-      if (exact.length == 1 && _canAdd(exact.single)) {
-        item = exact.single;
+      if (exact != null && _canAdd(exact)) {
+        item = exact;
+        _catalog.rememberExact(term, exact);
       } else {
         item = await showDialog<LiveItem>(
           context: context,
-          builder: (_) => _ItemResults(catalog: _catalog, term: term,
-              initial: rows, canAdd: _canAdd),
+          builder: (_) => _ItemResults(
+            catalog: _catalog,
+            term: term,
+            initial: rows,
+            canAdd: _canAdd,
+          ),
         );
       }
       if (!mounted) return;
       if (item != null) {
-        final picked = item;
-        setState(() {
-          final index = _cart.indexWhere((row) =>
-              row.item.code == picked.code && row.item.uom == picked.uom &&
-              row.item.rate == picked.rate);
-          final qty = index < 0 ? 1 : _cart.removeAt(index).qty + 1;
-          _cart.insert(0, (item: picked, qty: qty));
-          _page = 0;
-          _selected = 0;
-          _status = 'Added: ${picked.name}';
-          _query.clear();
-        });
+        _addItem(item);
       } else {
         setState(() => _status = rows.isEmpty ? 'No items found' : 'Ready to scan');
       }
@@ -142,6 +138,21 @@ class _LiveCartPageState extends State<LiveCartPage> {
         _focus.requestFocus();
       }
     }
+  }
+
+  void _addItem(LiveItem item) {
+    setState(() {
+      final index = _cart.indexWhere((row) =>
+          row.item.code == item.code && row.item.uom == item.uom &&
+          row.item.rate == item.rate);
+      final qty = index < 0 ? 1 : _cart.removeAt(index).qty + 1;
+      _cart.insert(0, (item: item, qty: qty));
+      _page = 0;
+      _selected = 0;
+      _status = 'Added: ${item.name}';
+      _query.clear();
+    });
+    _focus.requestFocus();
   }
 
   void _quantity(int index, int qty) {
@@ -397,8 +408,8 @@ class _ItemResultsState extends State<_ItemResults> {
         })),
     ])),
     actions: [
-      TextButton(onPressed: _busy || _offset == 0 ? null : () => _page(_offset - 30), child: const Text('Previous')),
-      TextButton(onPressed: _busy || _rows.length < 30 ? null : () => _page(_offset + 30), child: const Text('Next')),
+      TextButton(onPressed: _busy || _offset == 0 ? null : () => _page(_offset - LiveCatalog.pageSize), child: const Text('Previous')),
+      TextButton(onPressed: _busy || _rows.length < LiveCatalog.pageSize ? null : () => _page(_offset + LiveCatalog.pageSize), child: const Text('Next')),
       TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
     ],
   );
