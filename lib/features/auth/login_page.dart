@@ -1,0 +1,248 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import '../../core/server_config.dart';
+import '../../core/theme.dart';
+import 'auth_service.dart';
+
+class LoginPage extends StatefulWidget {
+  const LoginPage({super.key, required this.onDemo});
+  final VoidCallback? onDemo;
+
+  @override
+  State<LoginPage> createState() => _LoginPageState();
+}
+
+class _LoginPageState extends State<LoginPage> {
+  final _form = GlobalKey<FormState>();
+  final _server = TextEditingController(text: ServerConfig.fixedUrl);
+  final _username = TextEditingController();
+  final _password = TextEditingController();
+  final _storage = const FlutterSecureStorage();
+  final _auth = AuthService();
+  bool _remember = true, _hidden = true, _busy = false;
+  String? _error, _verified;
+
+  @override
+  void initState() {
+    super.initState();
+    _restore();
+  }
+
+  Future<void> _restore() async {
+    try {
+      final server = await _storage.read(key: 'login_server');
+      final username = await _storage.read(key: 'login_username');
+      if (!mounted || _busy) return;
+      if (!ServerConfig.isLocked && _server.text.isEmpty) {
+        _server.text = server ?? '';
+      }
+      if (_username.text.isEmpty) {
+        _username.text = username ?? '';
+      }
+    } catch (_) {
+      // Remembered values are optional.
+    }
+  }
+
+  Future<void> _submit() async {
+    if (_busy || !(_form.currentState?.validate() ?? false)) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+      _verified = null;
+    });
+    try {
+      final name = await _auth.signIn(_server.text, _username.text, _password.text);
+      if (!mounted) return;
+      _password.clear();
+      setState(() => _verified = name);
+      try {
+        if (_remember) {
+          await _storage.write(key: 'login_server', value: _server.text.trim());
+          await _storage.write(key: 'login_username', value: _username.text.trim());
+        } else {
+          await _storage.delete(key: 'login_server');
+          await _storage.delete(key: 'login_username');
+        }
+      } catch (_) {
+        // Storage failure must not invalidate authentication.
+      }
+    } on FormatException catch (error) {
+      if (mounted) setState(() => _error = error.message.toString());
+    } catch (_) {
+      if (mounted) setState(() => _error = 'Sign in failed.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _server.dispose();
+    _username.dispose();
+    _password.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.white,
+      body: LayoutBuilder(builder: (context, constraints) {
+        final wide = constraints.maxWidth >= 760;
+        return Row(children: [
+          if (wide)
+            const Expanded(flex: 42, child: _BrandPanel()),
+          Expanded(
+            flex: 58,
+            child: Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(32),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 430),
+                  child: Form(
+                    key: _form,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (!wide)
+                          const Icon(Icons.point_of_sale, color: red, size: 48),
+                        const Text('Welcome back', style: TextStyle(fontSize: 32, fontWeight: FontWeight.w700)),
+                        const SizedBox(height: 8),
+                        const Text('Sign in to your POS account.', style: TextStyle(color: muted)),
+                        const SizedBox(height: 32),
+                        const Text('ERPNext Server URL'),
+                        const SizedBox(height: 8),
+                        TextFormField(
+                          controller: _server,
+                          readOnly: ServerConfig.isLocked,
+                          enabled: !_busy,
+                          decoration: InputDecoration(
+                            hintText: 'https://your-site.frappe.cloud',
+                            prefixIcon: const Icon(Icons.language),
+                            suffixIcon: ServerConfig.isLocked ? const Icon(Icons.lock_outline) : null,
+                          ),
+                          validator: (value) {
+                            try {
+                              ServerConfig.parse(value ?? '');
+                              return null;
+                            } on FormatException catch (error) {
+                              return error.message.toString();
+                            }
+                          },
+                        ),
+                        const SizedBox(height: 6),
+                        Text(ServerConfig.isLocked ? 'Configured for this client.' : 'Enter your ERPNext site address.', style: const TextStyle(color: muted, fontSize: 12)),
+                        const SizedBox(height: 20),
+                        const Text('Email / Username'),
+                        const SizedBox(height: 8),
+                        TextFormField(
+                          controller: _username,
+                          enabled: !_busy,
+                          decoration: const InputDecoration(prefixIcon: Icon(Icons.person_outline), hintText: 'Enter your username'),
+                          validator: (value) => (value ?? '').trim().isEmpty ? 'Username is required.' : null,
+                          textInputAction: TextInputAction.next,
+                        ),
+                        const SizedBox(height: 20),
+                        const Text('Password'),
+                        const SizedBox(height: 8),
+                        TextFormField(
+                          controller: _password,
+                          enabled: !_busy,
+                          obscureText: _hidden,
+                          decoration: InputDecoration(
+                            prefixIcon: const Icon(Icons.lock_outline),
+                            hintText: 'Enter your password',
+                            suffixIcon: IconButton(
+                              tooltip: _hidden ? 'Show password' : 'Hide password',
+                              onPressed: () => setState(() => _hidden = !_hidden),
+                              icon: Icon(_hidden ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+                            ),
+                          ),
+                          validator: (value) => (value ?? '').isEmpty ? 'Password is required.' : null,
+                          onFieldSubmitted: (_) => _submit(),
+                        ),
+                        CheckboxListTile(
+                          value: _remember,
+                          onChanged: _busy ? null : (value) => setState(() => _remember = value ?? false),
+                          activeColor: red,
+                          contentPadding: EdgeInsets.zero,
+                          controlAffinity: ListTileControlAffinity.leading,
+                          title: const Text('Remember server & username'),
+                        ),
+                        if (_error != null)
+                          Padding(padding: const EdgeInsets.only(bottom: 12), child: Text(_error!, style: const TextStyle(color: red))),
+                        if (_verified != null)
+                          Padding(padding: const EdgeInsets.only(bottom: 12), child: Text('Login verified: $_verified. POS profile and live session integration are not yet available.', style: const TextStyle(color: green))),
+                        SizedBox(
+                          height: 48,
+                          child: FilledButton(
+                            style: FilledButton.styleFrom(backgroundColor: red),
+                            onPressed: _busy ? null : _submit,
+                            child: _busy
+                              ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
+                              : const Text('Sign In  →'),
+                          ),
+                        ),
+                        const SizedBox(height: 24),
+                        const Divider(),
+                        const SizedBox(height: 12),
+                        const Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                          Icon(Icons.verified_user_outlined, color: green, size: 18),
+                          SizedBox(width: 8),
+                          Text('Secure ERPNext Login', style: TextStyle(color: muted)),
+                        ]),
+                        const SizedBox(height: 12),
+                        const Text('BCN POS v1.0.0 · Powered by BCN', textAlign: TextAlign.center, style: TextStyle(color: muted, fontSize: 12)),
+                        if (widget.onDemo != null)
+                          TextButton(onPressed: _busy ? null : widget.onDemo, child: const Text('Open offline UI demo (sample data)')),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ]);
+      }),
+    );
+  }
+}
+
+class _BrandPanel extends StatelessWidget {
+  const _BrandPanel();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      color: red,
+      alignment: Alignment.center,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.point_of_sale, size: 112, color: Colors.white),
+            const SizedBox(height: 24),
+            const Text('BCN POS', style: TextStyle(color: Colors.white, fontSize: 38, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            const Text('Smart Retail Solution', style: TextStyle(color: Colors.white, fontSize: 20)),
+            const SizedBox(height: 8),
+            const Text('Fast. Reliable. Connected.', style: TextStyle(color: Colors.white70)),
+            const SizedBox(height: 24),
+            const Divider(color: Colors.white38),
+            for (final feature in ['Fast Barcode Scanning', 'Offline Ready Architecture', 'ERPNext Integration', 'Multi-Currency Support'])
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                  const Icon(Icons.check_circle_outline, color: Colors.white, size: 18),
+                  const SizedBox(width: 10),
+                  Text(feature, style: const TextStyle(color: Colors.white)),
+                ]),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
