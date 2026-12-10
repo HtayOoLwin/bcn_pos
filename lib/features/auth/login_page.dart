@@ -3,6 +3,8 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../../core/server_config.dart';
 import '../../core/theme.dart';
 import 'auth_service.dart';
+import 'auth_session.dart';
+import '../pos/pos_profile_page.dart';
 
 class LoginPage extends StatefulWidget {
   const LoginPage({super.key, required this.onDemo});
@@ -20,7 +22,7 @@ class _LoginPageState extends State<LoginPage> {
   final _storage = const FlutterSecureStorage();
   final _auth = AuthService();
   bool _remember = true, _hidden = true, _busy = false;
-  String? _error, _verified;
+  String? _error;
 
   @override
   void initState() {
@@ -49,13 +51,12 @@ class _LoginPageState extends State<LoginPage> {
     setState(() {
       _busy = true;
       _error = null;
-      _verified = null;
     });
+    AuthSession? session;
     try {
-      final name = await _auth.signIn(_server.text, _username.text, _password.text);
+      session = await _auth.signIn(_server.text, _username.text, _password.text);
       if (!mounted) return;
       _password.clear();
-      setState(() => _verified = name);
       try {
         if (_remember) {
           await _storage.write(key: 'login_server', value: _server.text.trim());
@@ -67,11 +68,17 @@ class _LoginPageState extends State<LoginPage> {
       } catch (_) {
         // Storage failure must not invalidate authentication.
       }
+      if (!mounted) return;
+      final activeSession = session;
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(builder: (_) => PosProfilePage(session: activeSession)),
+      );
     } on FormatException catch (error) {
       if (mounted) setState(() => _error = error.message.toString());
     } catch (_) {
       if (mounted) setState(() => _error = 'Sign in failed.');
     } finally {
+      await session?.logout();
       if (mounted) setState(() => _busy = false);
     }
   }
@@ -181,8 +188,6 @@ class _LoginPageState extends State<LoginPage> {
                         ),
                         if (_error != null)
                           Padding(padding: const EdgeInsets.only(bottom: 6), child: Text(_error!, style: const TextStyle(color: red))),
-                        if (_verified != null)
-                          Padding(padding: const EdgeInsets.only(bottom: 6), child: Text('Login verified: $_verified. POS profile and live session integration are not yet available.', style: const TextStyle(color: green))),
                         SizedBox(
                           height: 44,
                           child: FilledButton(
