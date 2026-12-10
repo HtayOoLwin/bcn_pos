@@ -31,13 +31,47 @@ class LiveCatalog {
   LiveCatalog(this.session, this.setup);
   final AuthSession session;
   final PosBootstrap setup;
+  static const pageSize = 15;
+  static const _cacheLifetime = Duration(seconds: 60);
+  final _exactCache = <String, ({LiveItem item, DateTime expires})>{};
+
+  static String normalize(String value) => value.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
+
+  LiveItem? cachedExact(String term) {
+    final key = normalize(term);
+    final entry = _exactCache[key];
+    if (entry == null) return null;
+    if (DateTime.now().isAfter(entry.expires)) {
+      _exactCache.remove(key);
+      return null;
+    }
+    return entry.item;
+  }
+
+  LiveItem? exactMatch(String term, List<LiveItem> rows) {
+    final key = normalize(term);
+    if (key.isEmpty) return null;
+    final identifiers = rows.where((item) =>
+        normalize(item.code) == key || normalize(item.barcode) == key).toList();
+    if (identifiers.length == 1) return identifiers.single;
+    if (identifiers.isNotEmpty) return null;
+    final names = rows.where((item) => normalize(item.name) == key).toList();
+    return names.length == 1 ? names.single : null;
+  }
+
+  void rememberExact(String term, LiveItem item) {
+    final key = normalize(term);
+    if (key.isEmpty) return;
+    if (_exactCache.length >= 500) _exactCache.clear();
+    _exactCache[key] = (item: item, expires: DateTime.now().add(_cacheLifetime));
+  }
 
   Future<List<LiveItem>> search(String term, {int offset = 0}) async {
     final response = await session.client.get<Map<String, dynamic>>(
       'api/method/erpnext.selling.page.point_of_sale.point_of_sale.get_items',
       queryParameters: {
         'start': offset,
-        'page_length': 30,
+        'page_length': pageSize,
         'price_list': setup.priceList,
         'item_group': '',
         'pos_profile': setup.profile,
