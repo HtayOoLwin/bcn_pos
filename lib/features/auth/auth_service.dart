@@ -1,8 +1,9 @@
 import 'package:dio/dio.dart';
 import '../../core/server_config.dart';
+import 'auth_session.dart';
 
 class AuthService {
-  Future<String> signIn(String server, String username, String password) async {
+  Future<AuthSession> signIn(String server, String username, String password) async {
     final uri = ServerConfig.parse(server);
     final dio = Dio(BaseOptions(
       baseUrl: uri.toString(),
@@ -12,6 +13,7 @@ class AuthService {
       headers: {'Accept': 'application/json'},
     ));
     var stage = 'login';
+    var handedOff = false;
     try {
       final response = await dio.post<Map<String, dynamic>>(
         'api/method/login',
@@ -30,24 +32,22 @@ class AuthService {
         throw const FormatException('The server did not return an authenticated session.');
       }
       dio.options.headers['Cookie'] = pairs.join('; ');
-      try {
-        stage = 'session verification';
-        final identity = await dio.get<Map<String, dynamic>>(
-          'api/method/frappe.auth.get_logged_user',
-        );
-        final user = identity.data?['message'];
-        if (user is! String || user.isEmpty || user == 'Guest') {
-          throw const FormatException('Could not verify the authenticated user.');
-        }
-        final name = body?['full_name'];
-        return name is String && name.isNotEmpty ? name : user;
-      } finally {
-        try {
-          await dio.post<void>('api/method/logout');
-        } on DioException {
-          // This phase verifies login only; no session is persisted locally.
-        }
+      stage = 'session verification';
+      final identity = await dio.get<Map<String, dynamic>>(
+        'api/method/frappe.auth.get_logged_user',
+      );
+      final user = identity.data?['message'];
+      if (user is! String || user.isEmpty || user == 'Guest') {
+        throw const FormatException('Could not verify the authenticated user.');
       }
+      final name = body?['full_name'];
+      final session = AuthSession(
+        client: dio,
+        user: user,
+        fullName: name is String && name.isNotEmpty ? name : user,
+      );
+      handedOff = true;
+      return session;
     } on DioException catch (error) {
       final status = error.response?.statusCode;
       if (status == 401 || status == 403) {
@@ -78,7 +78,9 @@ class AuthService {
         'Unable to complete $stage$statusText. Check server address and network.',
       );
     } finally {
-      dio.close(force: true);
+      if (!handedOff) {
+        dio.close(force: true);
+      }
     }
   }
 }
