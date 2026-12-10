@@ -1,30 +1,28 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-
-import 'package:bcn_pos/main.dart';
+import 'package:bcn_pos/features/pos/catalog.dart';
+import 'package:bcn_pos/features/pos/controller.dart';
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
-
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
-
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
-
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+  test('Repeat scan increments quantity and moves item to top', () {
+    final catalog = DemoCatalog();
+    final pos = PosController(catalog);
+    pos.add(catalog.items[0]);
+    pos.add(catalog.items[1]);
+    pos.add(catalog.items[0]);
+    expect(pos.lines.first.item.code, catalog.items[0].code);
+    expect(pos.lines.first.qty, 2);
+    expect(pos.total, 950);
+    pos.dispose();
+  });
+  test('Hold and recall preserve totals', () {
+    final catalog = DemoCatalog();
+    final pos = PosController(catalog);
+    pos.add(catalog.items.first);
+    pos.setDiscount(5);
+    pos.hold('test');
+    expect(pos.lines, isEmpty);
+    expect(pos.recall(0), isTrue);
+    expect(pos.total, 70);
+    pos.dispose();
   });
 }

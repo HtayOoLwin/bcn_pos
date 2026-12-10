@@ -1,0 +1,503 @@
+import 'package:flutter/material.dart';
+import '../../core/theme.dart';
+import '../../core/money.dart';
+import 'controller.dart';
+import 'models.dart';
+
+class PosHeader extends StatelessWidget {
+  const PosHeader({
+    super.key,
+    required this.customer,
+    required this.onCustomer,
+  });
+  final Customer customer;
+  final VoidCallback onCustomer;
+  @override
+  Widget build(BuildContext context) => Container(
+    height: 88,
+    color: red,
+    padding: const EdgeInsets.symmetric(horizontal: 22),
+    child: Row(
+      children: [
+        const Icon(Icons.shopping_cart, color: Colors.white, size: 40),
+        const SizedBox(width: 16),
+        const Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'BCN POS',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 24,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            Text(
+              'Branch 01 / Counter 01',
+              style: TextStyle(color: Colors.white),
+            ),
+          ],
+        ),
+        const Spacer(),
+        Flexible(
+          flex: 3,
+          child: Container(
+            padding: const EdgeInsets.all(9),
+            decoration: BoxDecoration(
+              border: Border.all(color: Colors.white54),
+              borderRadius: BorderRadius.circular(7),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'CUSTOMER · ${customer.code}',
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 11,
+                        ),
+                      ),
+                      Text(
+                        customer.name,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      Text(
+                        '${customer.currency} · ${customer.group} · ${customer.phone.isEmpty ? 'No phone' : customer.phone}',
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                OutlinedButton(
+                  onPressed: onCustomer,
+                  child: const Text('Change ▾'),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(width: 16),
+        const Text(
+          '● Local demo   |   Cashier 01',
+          style: TextStyle(color: Colors.white),
+        ),
+      ],
+    ),
+  );
+}
+
+class SearchBarBox extends StatelessWidget {
+  const SearchBarBox({
+    super.key,
+    required this.controller,
+    this.focus,
+    required this.hint,
+    required this.icon,
+    required this.button,
+    required this.onSearch,
+    this.primary = false,
+  });
+  final TextEditingController controller;
+  final FocusNode? focus;
+  final String hint, button;
+  final IconData icon;
+  final VoidCallback onSearch;
+  final bool primary;
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.all(6),
+    decoration: BoxDecoration(
+      color: Colors.white,
+      border: Border.all(color: primary ? green : line, width: primary ? 2 : 1),
+      borderRadius: BorderRadius.circular(7),
+    ),
+    child: Row(
+      children: [
+        Icon(icon, color: green),
+        const SizedBox(width: 8),
+        Expanded(
+          child: TextField(
+            controller: controller,
+            focusNode: focus,
+            autofocus: primary,
+            decoration: InputDecoration(
+              hintText: hint,
+              border: InputBorder.none,
+            ),
+            onSubmitted: (_) => onSearch(),
+          ),
+        ),
+        OutlinedButton(onPressed: onSearch, child: Text(button)),
+      ],
+    ),
+  );
+}
+
+class Panel extends StatelessWidget {
+  const Panel({super.key, required this.child});
+  final Widget child;
+  @override
+  Widget build(BuildContext context) => Container(
+    clipBehavior: Clip.antiAlias,
+    decoration: BoxDecoration(
+      color: Colors.white,
+      border: Border.all(color: line),
+      borderRadius: BorderRadius.circular(7),
+    ),
+    child: child,
+  );
+}
+
+class DualMoney extends StatelessWidget {
+  const DualMoney({
+    super.key,
+    required this.cents,
+    required this.currency,
+    this.bold = false,
+  });
+  final int cents;
+  final String currency;
+  final bool bold;
+  @override
+  Widget build(BuildContext context) => Column(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.end,
+    children: [
+      Text(
+        money(cents, currency),
+        style: TextStyle(
+          fontWeight: bold ? FontWeight.bold : FontWeight.normal,
+        ),
+      ),
+      Text(
+        otherMoney(cents, currency),
+        style: const TextStyle(fontSize: 11, color: muted),
+      ),
+    ],
+  );
+}
+
+class CartTable extends StatelessWidget {
+  const CartTable({super.key, required this.pos});
+  final PosController pos;
+  Widget cell(
+    Widget child,
+    int flex, {
+    Alignment align = Alignment.centerLeft,
+  }) => Expanded(
+    flex: flex,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      child: Align(alignment: align, child: child),
+    ),
+  );
+  Widget heading(
+    String title,
+    int flex, {
+    Alignment align = Alignment.centerLeft,
+  }) => cell(
+    Text(
+      title,
+      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+    ),
+    flex,
+    align: align,
+  );
+  @override
+  Widget build(BuildContext context) {
+    final rows = pos.lines;
+    final start = pos.page * pos.pageSize;
+    final visible = rows.skip(start).take(pos.pageSize).toList();
+    return Panel(
+      child: Column(
+        children: [
+          Container(
+            color: const Color(0xffe8ebef),
+            height: 45,
+            child: Row(
+              children: [
+                heading('#', 4),
+                heading('ITEM DESCRIPTION', 30),
+                heading('UOM', 10),
+                heading('QTY', 20, align: Alignment.center),
+                heading('PRICE\nUSD / KHR', 15, align: Alignment.centerRight),
+                heading('AMOUNT\nUSD / KHR', 16, align: Alignment.centerRight),
+                heading('', 5),
+              ],
+            ),
+          ),
+          Expanded(
+            child: visible.isEmpty
+                ? const Center(
+                    child: Text(
+                      'Scan an item to begin a new sale.',
+                      style: TextStyle(color: muted),
+                    ),
+                  )
+                : ListView.builder(
+                    itemCount: visible.length,
+                    itemBuilder: (context, index) {
+                      final row = visible[index];
+                      final i = start + index;
+                      return InkWell(
+                        onTap: () => pos.select(i),
+                        child: Container(
+                          color: pos.selected == i
+                              ? const Color(0xffe0f2e8)
+                              : index.isOdd
+                              ? const Color(0xfff7f8f9)
+                              : Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          child: Row(
+                            children: [
+                              cell(Text('${i + 1}'), 4),
+                              cell(
+                                Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(row.item.name),
+                                    if (row.reference.isNotEmpty)
+                                      Text(
+                                        row.reference,
+                                        style: const TextStyle(
+                                          fontSize: 11,
+                                          color: muted,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                                30,
+                              ),
+                              cell(Text(row.item.uom), 10),
+                              cell(
+                                FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      IconButton(
+                                        onPressed: () =>
+                                            pos.setQty(i, row.qty - 1),
+                                        icon: const Icon(
+                                          Icons.remove,
+                                          size: 18,
+                                        ),
+                                      ),
+                                      Text(
+                                        '${row.qty}',
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                      IconButton(
+                                        onPressed: row.item.tracking == 'serial'
+                                            ? null
+                                            : () => pos.setQty(i, row.qty + 1),
+                                        icon: const Icon(Icons.add, size: 18),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                20,
+                                align: Alignment.center,
+                              ),
+                              cell(
+                                FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: DualMoney(
+                                    cents: row.item.cents,
+                                    currency: pos.customer.currency,
+                                  ),
+                                ),
+                                15,
+                                align: Alignment.centerRight,
+                              ),
+                              cell(
+                                FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: DualMoney(
+                                    cents: row.amount,
+                                    currency: pos.customer.currency,
+                                    bold: true,
+                                  ),
+                                ),
+                                16,
+                                align: Alignment.centerRight,
+                              ),
+                              cell(
+                                FittedBox(
+                                  child: IconButton(
+                                    onPressed: () => pos.setQty(i, 0),
+                                    icon: const Icon(Icons.close, color: red),
+                                  ),
+                                ),
+                                5,
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+          const Divider(height: 1),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Row(
+              children: [
+                Text('Total Lines: ${rows.length}'),
+                const SizedBox(width: 12),
+                Text('Total Qty: ${pos.qty}'),
+                const Spacer(),
+                DropdownButton<int>(
+                  value: pos.pageSize,
+                  items: [5, 10, 20]
+                      .map((n) => DropdownMenuItem(value: n, child: Text('$n')))
+                      .toList(),
+                  onChanged: (v) {
+                    if (v != null) pos.setPageSize(v);
+                  },
+                ),
+                IconButton(
+                  onPressed: pos.page == 0
+                      ? null
+                      : () => pos.setPage(pos.page - 1),
+                  icon: const Icon(Icons.chevron_left),
+                ),
+                Text('${pos.page + 1} / ${pos.pages}'),
+                IconButton(
+                  onPressed: pos.page + 1 == pos.pages
+                      ? null
+                      : () => pos.setPage(pos.page + 1),
+                  icon: const Icon(Icons.chevron_right),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class PaymentSummary extends StatelessWidget {
+  const PaymentSummary({
+    super.key,
+    required this.pos,
+    required this.onPay,
+    required this.onHold,
+    required this.onRecall,
+  });
+  final PosController pos;
+  final VoidCallback onPay, onHold, onRecall;
+  Widget amountRow(String title, int amount) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 7),
+    child: Row(
+      children: [
+        Text(title, style: const TextStyle(color: muted)),
+        const Spacer(),
+        Text(
+          money(amount, pos.customer.currency),
+          style: const TextStyle(fontWeight: FontWeight.bold),
+        ),
+      ],
+    ),
+  );
+  @override
+  Widget build(BuildContext context) => Panel(
+    child: Padding(
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text(
+                    'PAYMENT SUMMARY',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 8),
+                  amountRow('Subtotal', pos.subtotal),
+                  amountRow('Discount', pos.discount),
+                  amountRow('Additional Tax', 0),
+                  const Divider(height: 24),
+                  Text(
+                    'GRAND TOTAL · ${pos.customer.currency}',
+                    style: const TextStyle(color: muted),
+                  ),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerRight,
+                    child: Text(
+                      money(pos.total, pos.customer.currency),
+                      style: const TextStyle(
+                        fontSize: 54,
+                        color: green,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    otherMoney(pos.total, pos.customer.currency),
+                    textAlign: TextAlign.right,
+                    style: const TextStyle(fontSize: 22, color: muted),
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Demo exchange rate: 1 USD = 4,100 KHR',
+                    style: TextStyle(color: muted, fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          SizedBox(
+            height: 60,
+            child: FilledButton(
+              onPressed: pos.lines.isEmpty ? null : onPay,
+              child: const Text(
+                'PAYMENT (F8)',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: onHold,
+                  child: const Text('Hold Sale'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: onRecall,
+                  child: Text('Recall Sale (${pos.held.length})'),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    ),
+  );
+}
