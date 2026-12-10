@@ -90,6 +90,8 @@ class _LoginPageState extends State<LoginPage> {
       backgroundColor: Colors.white,
       body: LayoutBuilder(builder: (context, constraints) {
         final wide = constraints.maxWidth >= 760;
+        final compact = constraints.maxHeight < 800;
+        final gap = compact ? 12.0 : 20.0;
         return Row(children: [
           if (wide)
             const Expanded(flex: 42, child: _BrandPanel()),
@@ -97,27 +99,30 @@ class _LoginPageState extends State<LoginPage> {
             flex: 58,
             child: Center(
               child: SingleChildScrollView(
-                padding: const EdgeInsets.all(32),
+                padding: EdgeInsets.symmetric(horizontal: 32, vertical: compact ? 12 : 24),
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 430),
                   child: Form(
                     key: _form,
                     child: Column(
+                      mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         if (!wide)
                           const Icon(Icons.point_of_sale, color: red, size: 48),
-                        const Text('Welcome back', style: TextStyle(fontSize: 32, fontWeight: FontWeight.w700)),
+                        Text('Welcome back', style: TextStyle(fontSize: compact ? 28 : 32, fontWeight: FontWeight.w700)),
                         const SizedBox(height: 8),
                         const Text('Sign in to your POS account.', style: TextStyle(color: muted)),
-                        const SizedBox(height: 32),
+                        SizedBox(height: gap),
                         const Text('ERPNext Server URL'),
-                        const SizedBox(height: 8),
+                        const SizedBox(height: 4),
                         TextFormField(
                           controller: _server,
                           readOnly: ServerConfig.isLocked,
                           enabled: !_busy,
                           decoration: InputDecoration(
+                            isDense: true,
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                             hintText: 'https://your-site.frappe.cloud',
                             prefixIcon: const Icon(Icons.language),
                             suffixIcon: ServerConfig.isLocked ? const Icon(Icons.lock_outline) : null,
@@ -133,24 +138,26 @@ class _LoginPageState extends State<LoginPage> {
                         ),
                         const SizedBox(height: 6),
                         Text(ServerConfig.isLocked ? 'Configured for this client.' : 'Enter your ERPNext site address.', style: const TextStyle(color: muted, fontSize: 12)),
-                        const SizedBox(height: 20),
+                        SizedBox(height: gap),
                         const Text('Email / Username'),
-                        const SizedBox(height: 8),
+                        const SizedBox(height: 4),
                         TextFormField(
                           controller: _username,
                           enabled: !_busy,
-                          decoration: const InputDecoration(prefixIcon: Icon(Icons.person_outline), hintText: 'Enter your username'),
+                          decoration: const InputDecoration(isDense: true, contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10), prefixIcon: Icon(Icons.person_outline), hintText: 'Enter your username'),
                           validator: (value) => (value ?? '').trim().isEmpty ? 'Username is required.' : null,
                           textInputAction: TextInputAction.next,
                         ),
-                        const SizedBox(height: 20),
+                        SizedBox(height: gap),
                         const Text('Password'),
-                        const SizedBox(height: 8),
+                        const SizedBox(height: 4),
                         TextFormField(
                           controller: _password,
                           enabled: !_busy,
                           obscureText: _hidden,
                           decoration: InputDecoration(
+                            isDense: true,
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                             prefixIcon: const Icon(Icons.lock_outline),
                             hintText: 'Enter your password',
                             suffixIcon: IconButton(
@@ -166,16 +173,18 @@ class _LoginPageState extends State<LoginPage> {
                           value: _remember,
                           onChanged: _busy ? null : (value) => setState(() => _remember = value ?? false),
                           activeColor: red,
+                          dense: true,
+                          visualDensity: VisualDensity.compact,
                           contentPadding: EdgeInsets.zero,
                           controlAffinity: ListTileControlAffinity.leading,
                           title: const Text('Remember server & username'),
                         ),
                         if (_error != null)
-                          Padding(padding: const EdgeInsets.only(bottom: 12), child: Text(_error!, style: const TextStyle(color: red))),
+                          Padding(padding: const EdgeInsets.only(bottom: 6), child: Text(_error!, style: const TextStyle(color: red))),
                         if (_verified != null)
-                          Padding(padding: const EdgeInsets.only(bottom: 12), child: Text('Login verified: $_verified. POS profile and live session integration are not yet available.', style: const TextStyle(color: green))),
+                          Padding(padding: const EdgeInsets.only(bottom: 6), child: Text('Login verified: $_verified. POS profile and live session integration are not yet available.', style: const TextStyle(color: green))),
                         SizedBox(
-                          height: 48,
+                          height: 44,
                           child: FilledButton(
                             style: FilledButton.styleFrom(backgroundColor: red),
                             onPressed: _busy ? null : _submit,
@@ -184,15 +193,15 @@ class _LoginPageState extends State<LoginPage> {
                               : const Text('Sign In  →'),
                           ),
                         ),
-                        const SizedBox(height: 24),
-                        const Divider(),
-                        const SizedBox(height: 12),
+                        SizedBox(height: gap),
+                        const Divider(height: 1),
+                        const SizedBox(height: 8),
                         const Row(mainAxisAlignment: MainAxisAlignment.center, children: [
                           Icon(Icons.verified_user_outlined, color: green, size: 18),
                           SizedBox(width: 8),
                           Text('Secure ERPNext Login', style: TextStyle(color: muted)),
                         ]),
-                        const SizedBox(height: 12),
+                        const SizedBox(height: 6),
                         const Text('BCN POS v1.0.0 · Powered by BCN', textAlign: TextAlign.center, style: TextStyle(color: muted, fontSize: 12)),
                         if (widget.onDemo != null)
                           TextButton(onPressed: _busy ? null : widget.onDemo, child: const Text('Open offline UI demo (sample data)')),
