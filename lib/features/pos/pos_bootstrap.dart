@@ -22,7 +22,7 @@ class PosBootstrap {
     try {
       final response = await session.client.get<Map<String, dynamic>>(
         'api/method/bcn_pos_bootstrap',
-        queryParameters: {if (profileName != null) 'pos_profile': profileName},
+        queryParameters: {'pos_profile': ?profileName},
       );
       final data = response.data?['message'];
       if (data is! Map || data['user'] != session.user) {
