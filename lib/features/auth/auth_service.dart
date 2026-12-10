@@ -53,32 +53,30 @@ class AuthService {
       if (status == 401 || status == 403) {
         final data = error.response?.data;
         final type = data is Map ? data['exc_type'] : null;
-        final detail = type is String && RegExp(r'^[A-Za-z_][A-Za-z0-9_]{0,79}
-      if (status == 429) {
-        throw const FormatException('Too many attempts. Try again later.');
-      }
-      throw FormatException('Unable to complete $stage${status == null ? '' : ' (HTTP $status)'}. Check server address and network.');
-    } finally {
-      dio.close(force: true);
-    }
-  }
-}
-).hasMatch(type)
+        final detail = type is String &&
+                type.isNotEmpty &&
+                type.length <= 80 &&
+                !RegExp(r'[^A-Za-z0-9_]').hasMatch(type)
             ? ' ($type)'
             : '';
         if (stage == 'session verification') {
-          throw FormatException('Login accepted but session verification failed: HTTP $status$detail.');
+          throw FormatException(
+            'Login accepted but session verification failed: HTTP $status$detail.',
+          );
         }
         throw FormatException(
           status == 401
               ? 'Login rejected: HTTP 401$detail. Check username and password.'
-              : 'Login denied: HTTP 403$detail. Check account access, login restrictions or server security policy.',
+              : 'Login denied: HTTP 403$detail. Check account access or server security policy.',
         );
       }
       if (status == 429) {
         throw const FormatException('Too many attempts. Try again later.');
       }
-      throw const FormatException('Unable to connect or sign in. Check the server address and network.');
+      final statusText = status == null ? '' : ' (HTTP $status)';
+      throw FormatException(
+        'Unable to complete $stage$statusText. Check server address and network.',
+      );
     } finally {
       dio.close(force: true);
     }
