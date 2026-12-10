@@ -71,8 +71,22 @@ class _LoginPageState extends State<LoginPage> {
       }
       if (!mounted) return;
       final activeSession = session;
-      final setup = await PosBootstrap.load(activeSession);
+      var result = await PosBootstrap.load(activeSession);
       if (!mounted) return;
+      if (result.setup == null) {
+        final selected = await showDialog<String>(
+          context: context,
+          barrierDismissible: false,
+          builder: (_) => _ProfileDialog(options: result.options),
+        );
+        if (!mounted || selected == null) return;
+        result = await PosBootstrap.load(activeSession, profileName: selected);
+        if (!mounted) return;
+      }
+      final setup = result.setup;
+      if (setup == null) {
+        throw const FormatException('POS Profile selection was not completed.');
+      }
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
           builder: (_) => PosWorkspace(session: activeSession, setup: setup),
@@ -262,6 +276,80 @@ class _BrandPanel extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _ProfileDialog extends StatefulWidget {
+  const _ProfileDialog({required this.options});
+  final List<PosProfileOption> options;
+
+  @override
+  State<_ProfileDialog> createState() => _ProfileDialogState();
+}
+
+class _ProfileDialogState extends State<_ProfileDialog> {
+  String? selected;
+
+  @override
+  void initState() {
+    super.initState();
+    final defaults = widget.options.where((item) => item.isDefault).toList();
+    if (defaults.length == 1) {
+      selected = defaults.single.name;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Select POS Profile'),
+      content: SizedBox(
+        width: 420,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final item in widget.options)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Material(
+                    color: selected == item.name
+                        ? const Color(0xfffff3f4)
+                        : Colors.white,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      side: BorderSide(color: selected == item.name ? red : line),
+                    ),
+                    child: ListTile(
+                      leading: const Icon(Icons.point_of_sale),
+                      title: Text(item.name),
+                      subtitle: Text(
+                        [item.company, item.warehouse, if (item.isDefault) 'Default POS Profile'].join(' · '),
+                      ),
+                      trailing: Icon(
+                        selected == item.name ? Icons.check_circle : Icons.radio_button_unchecked,
+                        color: selected == item.name ? red : muted,
+                      ),
+                      onTap: () => setState(() => selected = item.name),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(backgroundColor: red),
+          onPressed: selected == null ? null : () => Navigator.of(context).pop(selected),
+          child: const Text('Continue'),
+        ),
+      ],
     );
   }
 }
