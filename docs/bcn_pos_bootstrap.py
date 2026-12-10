@@ -1,0 +1,94 @@
+user = frappe.session.user
+requested = frappe.form_dict.get("pos_profile")
+
+if user == "Guest":
+    frappe.throw("Authentication required")
+
+profiles = frappe.get_list(
+    "POS Profile",
+    filters={"disabled": 0},
+    fields=["name"],
+    limit_page_length=0
+)
+
+options = []
+for row in profiles:
+    profile = frappe.get_doc("POS Profile", row.name)
+    profile.check_permission("read")
+    for assigned in profile.applicable_for_users:
+        if assigned.user == user:
+            options.append({
+                "name": profile.name,
+                "company": profile.company,
+                "warehouse": profile.warehouse,
+                "default": 1 if assigned.default else 0
+            })
+            break
+
+if not options:
+    frappe.throw("No POS Profile assigned to this user")
+
+entries = frappe.get_list(
+    "POS Opening Entry",
+    filters={"user": user, "docstatus": 1, "status": "Open"},
+    fields=["name", "company", "pos_profile", "period_start_date"],
+    limit_page_length=0
+)
+
+if len(entries) > 1:
+    frappe.throw("Multiple open POS shifts found. Contact administrator.")
+
+selected = None
+opening = None
+
+if entries:
+    opening = entries[0]
+    for option in options:
+        if option["name"] == opening.pos_profile and option["company"] == opening.company:
+            selected = option["name"]
+            break
+    if not selected:
+        frappe.throw("Existing shift is not assigned to this user. Contact administrator.")
+    if requested and requested != selected:
+        frappe.throw("Close the existing POS shift before changing profile.")
+
+elif requested:
+    for option in options:
+        if option["name"] == requested:
+            selected = requested
+            break
+    if not selected:
+        frappe.throw("POS Profile is not assigned to this user")
+
+elif len(options) == 1:
+    selected = options[0]["name"]
+
+if not selected:
+    frappe.response["message"] = {
+        "user": user,
+        "requires_profile_selection": True,
+        "profiles": options
+    }
+else:
+    profile = frappe.get_doc("POS Profile", selected)
+    profile.check_permission("read")
+    payments = []
+    for row in profile.payments:
+        payments.append({
+            "mode_of_payment": row.mode_of_payment,
+            "default": row.default
+        })
+    frappe.response["message"] = {
+        "user": user,
+        "full_name": frappe.db.get_value("User", user, "full_name"),
+        "requires_profile_selection": False,
+        "pos_profile": profile.name,
+        "company": profile.company,
+        "warehouse": profile.warehouse,
+        "currency": profile.currency,
+        "selling_price_list": profile.selling_price_list,
+        "customer": profile.customer,
+        "payments": payments,
+        "opening_entry": opening,
+        "requires_opening_entry": not bool(opening)
+    }
