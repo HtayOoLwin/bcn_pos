@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../../core/server_config.dart';
@@ -24,6 +25,9 @@ class _LoginPageState extends State<LoginPage> {
   final _auth = AuthService();
   bool _remember = true, _hidden = true, _busy = false;
   String? _error;
+  AuthSession? _selectionSession;
+  List<PosProfileOption> _options = [];
+  String? _selectedProfile;
 
   @override
   void initState() {
@@ -54,6 +58,7 @@ class _LoginPageState extends State<LoginPage> {
       _error = null;
     });
     AuthSession? session;
+    var keepSession = false;
     try {
       session = await _auth.signIn(_server.text, _username.text, _password.text);
       if (!mounted) return;
@@ -71,21 +76,22 @@ class _LoginPageState extends State<LoginPage> {
       }
       if (!mounted) return;
       final activeSession = session;
-      var result = await PosBootstrap.load(activeSession);
+      final result = await PosBootstrap.load(activeSession);
       if (!mounted) return;
-      if (result.setup == null) {
-        final selected = await showDialog<String>(
-          context: context,
-          barrierDismissible: false,
-          builder: (_) => _ProfileDialog(options: result.options),
-        );
-        if (!mounted || selected == null) return;
-        result = await PosBootstrap.load(activeSession, profileName: selected);
-        if (!mounted) return;
-      }
       final setup = result.setup;
       if (setup == null) {
-        throw const FormatException('POS Profile selection was not completed.');
+        final ordered = [...result.options]..sort((a, b) {
+          if (a.isDefault != b.isDefault) return a.isDefault ? -1 : 1;
+          return a.name.compareTo(b.name);
+        });
+        final defaults = ordered.where((item) => item.isDefault).toList();
+        setState(() {
+          _selectionSession = activeSession;
+          _options = ordered;
+          _selectedProfile = defaults.length == 1 ? defaults.single.name : null;
+        });
+        keepSession = true;
+        return;
       }
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
@@ -97,13 +103,146 @@ class _LoginPageState extends State<LoginPage> {
     } catch (_) {
       if (mounted) setState(() => _error = 'Sign in failed.');
     } finally {
-      await session?.logout();
+      if (!keepSession) await session?.logout();
       if (mounted) setState(() => _busy = false);
     }
   }
 
+  Future<void> _continueProfile() async {
+    final session = _selectionSession;
+    final selected = _selectedProfile;
+    if (_busy || session == null || selected == null) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    var opened = false;
+    try {
+      final result = await PosBootstrap.load(session, profileName: selected);
+      if (!mounted) return;
+      final setup = result.setup;
+      if (setup == null) {
+        throw const FormatException('POS Profile selection was not completed.');
+      }
+      opened = true;
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => PosWorkspace(session: session, setup: setup),
+        ),
+      );
+    } on FormatException catch (error) {
+      if (mounted) setState(() => _error = error.message.toString());
+    } catch (_) {
+      if (mounted) setState(() => _error = 'Unable to open POS. Try again or sign in again.');
+    } finally {
+      if (opened) {
+        await session.logout();
+      }
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          if (opened) {
+            _selectionSession = null;
+            _options = [];
+            _selectedProfile = null;
+          }
+        });
+      }
+    }
+  }
+
+  Future<void> _backToSignIn() async {
+    if (_busy) return;
+    final session = _selectionSession;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    await session?.logout();
+    if (!mounted) return;
+    setState(() {
+      _selectionSession = null;
+      _options = [];
+      _selectedProfile = null;
+      _busy = false;
+    });
+  }
+
+  Widget _profilePanel(bool compact) => Column(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Text('Welcome, ${_selectionSession!.fullName}',
+        style: TextStyle(fontSize: compact ? 28 : 32, fontWeight: FontWeight.w700)),
+      const SizedBox(height: 8),
+      const Text('Select your POS profile to continue.', style: TextStyle(color: muted)),
+      const SizedBox(height: 20),
+      ConstrainedBox(
+        constraints: const BoxConstraints(maxHeight: 300),
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            for (final item in _options)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Material(
+                  color: _selectedProfile == item.name ? const Color(0xfffff3f4) : Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                    side: BorderSide(color: _selectedProfile == item.name ? red : line),
+                  ),
+                  child: ListTile(
+                    enabled: !_busy,
+                    leading: const Icon(Icons.point_of_sale),
+                    title: Text(item.name),
+                    subtitle: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(item.company),
+                        Text(item.warehouse),
+                        if (item.isDefault)
+                          const Text('Default POS Profile', style: TextStyle(color: green, fontSize: 12)),
+                      ],
+                    ),
+                    trailing: Icon(
+                      _selectedProfile == item.name ? Icons.check_circle : Icons.radio_button_unchecked,
+                      color: _selectedProfile == item.name ? red : muted,
+                    ),
+                    onTap: _busy ? null : () => setState(() => _selectedProfile = item.name),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+      if (_error != null)
+        Padding(padding: const EdgeInsets.only(top: 8), child: Text(_error!, style: const TextStyle(color: red))),
+      const SizedBox(height: 16),
+      SizedBox(
+        height: 44,
+        child: FilledButton(
+          style: FilledButton.styleFrom(backgroundColor: red),
+          onPressed: _busy || _selectedProfile == null ? null : _continueProfile,
+          child: _busy
+              ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
+              : Text(_selectedProfile == null ? 'Continue' : 'Continue to $_selectedProfile  →'),
+        ),
+      ),
+      TextButton(
+        onPressed: _busy ? null : _backToSignIn,
+        child: const Text('← Back to Sign In'),
+      ),
+      const Divider(height: 1),
+      const SizedBox(height: 12),
+      const Text('BCN POS v1.0.0 · Powered by BCN',
+        textAlign: TextAlign.center, style: TextStyle(color: muted, fontSize: 12)),
+    ],
+  );
+
   @override
   void dispose() {
+    final session = _selectionSession;
+    if (session != null) unawaited(session.logout());
     _server.dispose();
     _username.dispose();
     _password.dispose();
@@ -128,7 +267,7 @@ class _LoginPageState extends State<LoginPage> {
                 padding: EdgeInsets.symmetric(horizontal: 32, vertical: compact ? 12 : 24),
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 430),
-                  child: Form(
+                  child: _selectionSession != null ? _profilePanel(compact) : Form(
                     key: _form,
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
@@ -276,85 +415,6 @@ class _BrandPanel extends StatelessWidget {
           ],
         ),
       ),
-    );
-  }
-}
-
-class _ProfileDialog extends StatefulWidget {
-  const _ProfileDialog({required this.options});
-  final List<PosProfileOption> options;
-
-  @override
-  State<_ProfileDialog> createState() => _ProfileDialogState();
-}
-
-class _ProfileDialogState extends State<_ProfileDialog> {
-  String? selected;
-  late final List<PosProfileOption> _ordered;
-
-  @override
-  void initState() {
-    super.initState();
-    _ordered = [...widget.options]..sort((a, b) {
-      if (a.isDefault != b.isDefault) return a.isDefault ? -1 : 1;
-      return a.name.compareTo(b.name);
-    });
-    final defaults = _ordered.where((item) => item.isDefault).toList();
-    if (defaults.length == 1) {
-      selected = defaults.single.name;
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('Select POS Profile'),
-      content: SizedBox(
-        width: 420,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (final item in _ordered)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Material(
-                    color: selected == item.name
-                        ? const Color(0xfffff3f4)
-                        : Colors.white,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                      side: BorderSide(color: selected == item.name ? red : line),
-                    ),
-                    child: ListTile(
-                      leading: const Icon(Icons.point_of_sale),
-                      title: Text(item.name),
-                      subtitle: Text(
-                        [item.company, item.warehouse, if (item.isDefault) 'Default POS Profile'].join(' · '),
-                      ),
-                      trailing: Icon(
-                        selected == item.name ? Icons.check_circle : Icons.radio_button_unchecked,
-                        color: selected == item.name ? red : muted,
-                      ),
-                      onTap: () => setState(() => selected = item.name),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          style: FilledButton.styleFrom(backgroundColor: red),
-          onPressed: selected == null ? null : () => Navigator.of(context).pop(selected),
-          child: const Text('Continue'),
-        ),
-      ],
     );
   }
 }
