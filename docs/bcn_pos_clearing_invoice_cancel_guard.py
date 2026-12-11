@@ -1,0 +1,6 @@
+# Server Script: DocType Event / POS Invoice / Before Cancel
+# Name: BCN POS Clearing Invoice Cancel Guard
+if doc.get("custom_bcn_tender_details"):
+    details = json.loads(doc.custom_bcn_tender_details)
+    if details.get("strategy") == "bcn_clearing_v1":
+        frappe.throw("Paired invoice/journal cancellation is not implemented in the clearing pilot. Contact accountant; do not cancel either document separately.")
