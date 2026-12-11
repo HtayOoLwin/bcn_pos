@@ -149,7 +149,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
       if (mounted && customer != null && customer.code.trim().isNotEmpty &&
           _customer.code == widget.setup.customer) {
         setState(() => _customer = customer);
-        _schedulePreview(silent: true);
+        _schedulePreview(immediate: true, silent: true);
       }
     } catch (_) {
       // Default customer details may be unavailable; manual selection remains available.
@@ -169,7 +169,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
         _customer = selected;
         _customerQuery.clear();
       });
-      _schedulePreview(silent: true);
+      _schedulePreview(immediate: true, silent: true);
     } finally {
       if (mounted) {
         setState(() => _busy = false);
@@ -228,7 +228,11 @@ class _LiveCartPageState extends State<LiveCartPage> {
     final revision = ++_previewRevision;
     if (!mounted) return;
     setState(() {
-      _preview = null;
+      // Keep the previous display stable during a customer-only refresh.
+      // Cart changes and failed previews must still invalidate old totals.
+      if (!silent || _cart.isEmpty) {
+        _preview = null;
+      }
       _previewError = null;
       _previewLoading = _cart.isNotEmpty;
       _silentPreview = silent;
@@ -248,6 +252,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
     final customerCode = _customer.code.trim();
     if (customerCode.isEmpty) {
       setState(() {
+        _preview = null;
         _previewLoading = false;
         _previewError = 'Select a customer (F6) before calculating totals';
       });
@@ -284,6 +289,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
     } catch (error) {
       if (!mounted || revision != _previewRevision) return;
       setState(() {
+        _preview = null;
         _previewLoading = false;
         _previewError = 'Totals unavailable · check ERPNext preview API';
       });
@@ -601,7 +607,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
                           Align(alignment: Alignment.centerRight, child: _dualAmount(_preview?.total ?? _total, large: true)),
                           if (_previewLoading && !_silentPreview) const LinearProgressIndicator(),
                           if (_previewError != null) Text(_previewError!, style: const TextStyle(color: red, fontSize: 12)),
-                          if (_preview == null && _cart.isNotEmpty) const Text('Total before server adjustments', style: TextStyle(color: muted, fontSize: 12)),
+                          if (_preview == null && _cart.isNotEmpty && !(_previewLoading && _silentPreview)) const Text('Total before server adjustments', style: TextStyle(color: muted, fontSize: 12)),
                           if (_exchangeLoading) const LinearProgressIndicator(),
                           if (_exchange != null)
                             Text('1 USD = ${_money(_exchange!.usdToKhr, "KHR")}',
