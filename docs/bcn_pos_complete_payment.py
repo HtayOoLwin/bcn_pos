@@ -73,6 +73,18 @@ else:
     if opening_data.get("version") != 1 or not (rate > 0) or rate != current_rate:
         frappe.throw("Exchange rate changed or opening snapshot invalid. Close and reopen shift.")
     clearing_mode = "BCN POS Clearing"
+    clearing_account = frappe.db.get_value("Company", profile.company, "custom_default_pos_clearing_account")
+    if not clearing_account:
+        frappe.throw("Set Default POS Clearing Account in Company")
+    clearing_mop = frappe.get_doc("Mode of Payment", clearing_mode)
+    if not clearing_mop.enabled or clearing_mop.type != "General":
+        frappe.throw("BCN POS Clearing must be an enabled General Mode of Payment")
+    mapped = [row.default_account for row in clearing_mop.accounts if row.company == profile.company]
+    if mapped != [clearing_account]:
+        frappe.throw("BCN POS Clearing company mapping must match Company Default POS Clearing Account")
+    clearing_info = frappe.db.get_value("Account", clearing_account, ["company", "account_currency", "root_type", "account_type", "is_group", "disabled"], as_dict=True)
+    if not clearing_info or clearing_info.company != profile.company or clearing_info.account_currency != "USD" or clearing_info.root_type != "Asset" or clearing_info.account_type not in ("", None, "Current Asset") or clearing_info.is_group or clearing_info.disabled:
+        frappe.throw("Invalid Company Default POS Clearing Account")
 
     customer = frappe.get_doc("Customer", frappe.form_dict.get("customer"))
     customer.check_permission("read")
@@ -137,11 +149,11 @@ else:
         frappe.throw("Invoice base total differs from cash exchange calculation")
 
     # Native clearing mode belongs to the standard invoice; physical cash is a JE.
-    accounts = {}
+    accounts = {clearing_mode: clearing_account}
     for payment in invoice.payments:
         mode = payment.mode_of_payment
         payment.amount = 0
-        if mode in ("Cash USD", "Cash KHR", clearing_mode):
+        if mode in ("Cash USD", "Cash KHR"):
             account = frappe.db.get_value("Account", payment.account, ["company", "account_currency", "root_type", "account_type", "is_group", "disabled"], as_dict=True)
             expected_currency = "USD" if mode == clearing_mode else mode[-3:]
             if not account or account.company != profile.company or account.root_type != "Asset" or account.account_currency != expected_currency or account.is_group or account.disabled:
@@ -225,8 +237,8 @@ else:
 
         # Pay the standard invoice in its own currency through a USD clearing
         # account. Actual gross tender and change remain in native amounts.
-        for payment in invoice.payments:
-            payment.amount = total if payment.mode_of_payment == clearing_mode else 0
+        invoice.set("payments", [])
+        invoice.append("payments", {"mode_of_payment": clearing_mode, "account": clearing_account, "type": "General", "amount": total})
         details = {"strategy": "bcn_clearing_v1", "request_id": request_id,
             "opening_entry": opening.name, "accounts": accounts, "usd_to_khr": rate,
             "invoice_currency": currency, "invoice_payable": total, "base_payable": base_total,
