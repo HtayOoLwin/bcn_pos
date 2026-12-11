@@ -38,7 +38,18 @@ class PosBootstrap {
             options.map((item) => item.name).toSet().length != options.length) {
           throw const FormatException('Invalid assigned POS Profiles.');
         }
-        return PosBootstrapResult(options: options);
+        final active = data['active_profile'];
+        final opening = data['active_opening_entry'];
+        if ((active == null) != (opening == null) ||
+            (active != null && (active is! String || opening is! String ||
+                opening.isEmpty || !options.any((item) => item.name == active)))) {
+          throw const FormatException('Invalid active POS shift information.');
+        }
+        return PosBootstrapResult(
+          options: options,
+          activeProfile: active as String?,
+          activeOpeningEntry: opening as String?,
+        );
       }
       String requiredField(String key) {
         final value = data[key];
@@ -119,7 +130,8 @@ class PosProfileOption {
 }
 
 class PosBootstrapResult {
-  const PosBootstrapResult({this.setup, this.options = const []});
+  const PosBootstrapResult({this.setup, this.options = const [], this.activeProfile, this.activeOpeningEntry});
+  final String? activeProfile, activeOpeningEntry;
   final PosBootstrap? setup;
   final List<PosProfileOption> options;
 }
