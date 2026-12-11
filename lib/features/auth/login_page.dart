@@ -30,7 +30,9 @@ class _LoginPageState extends State<LoginPage> {
   String? _selectedProfile;
   String? _activeProfile, _activeOpeningEntry;
 
-  bool _canSelect(String name) => _activeProfile == null || _activeProfile == name;
+  bool _canSelect(String name) =>
+      (_activeProfile == null || _activeProfile == name) &&
+      _options.any((item) => item.name == name && !item.occupied);
 
   @override
   void initState() {
@@ -59,13 +61,16 @@ class _LoginPageState extends State<LoginPage> {
       if (a.isDefault != b.isDefault) return a.isDefault ? -1 : 1;
       return a.name.compareTo(b.name);
     });
-    final defaults = ordered.where((item) => item.isDefault).toList();
+    final available = ordered.where((item) => !item.occupied &&
+        (result.activeProfile == null || item.name == result.activeProfile)).toList();
+    final defaults = available.where((item) => item.isDefault).toList();
     setState(() {
       _selectionSession = session;
       _options = ordered;
       _activeProfile = result.activeProfile;
       _activeOpeningEntry = result.activeOpeningEntry;
-      _selectedProfile = result.activeProfile ?? (defaults.length == 1 ? defaults.single.name : ordered.first.name);
+      _selectedProfile = available.isEmpty ? null :
+          (defaults.length == 1 ? defaults.single.name : available.first.name);
     });
   }
 
@@ -176,6 +181,33 @@ class _LoginPageState extends State<LoginPage> {
     }
   }
 
+  Future<void> _refreshProfiles() async {
+    final session = _selectionSession;
+    if (_busy || session == null) return;
+    setState(() { _busy = true; _error = null; });
+    try {
+      final result = await PosBootstrap.load(session);
+      if (!mounted) return;
+      if (result.setup == null) {
+        _setProfileSelection(session, result);
+      } else {
+        final setup = result.setup!;
+        _setProfileSelection(session, PosBootstrapResult(
+          options: [PosProfileOption(name: setup.profile, company: setup.company,
+            warehouse: setup.warehouse, isDefault: true)],
+          activeProfile: setup.openingEntry == null ? null : setup.profile,
+          activeOpeningEntry: setup.openingEntry,
+        ));
+      }
+    } on FormatException catch (error) {
+      if (mounted) setState(() => _error = error.message.toString());
+    } catch (_) {
+      if (mounted) setState(() => _error = 'Unable to refresh profile status.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _backToSignIn() async {
     if (_busy) return;
     final session = _selectionSession;
@@ -232,13 +264,19 @@ class _LoginPageState extends State<LoginPage> {
                       children: [
                         Text(item.company),
                         Text(item.warehouse),
-                        if (item.name == _activeProfile) ...[
-                          const Text('Active Shift', style: TextStyle(color: green, fontWeight: FontWeight.bold, fontSize: 12)),
+                        if (item.occupied) ...[
+                          const Text('Occupied', style: TextStyle(color: Colors.deepOrange, fontWeight: FontWeight.bold, fontSize: 12)),
+                          const Text('Another cashier has an open shift', style: TextStyle(color: muted, fontSize: 12)),
+                        ] else if (item.name == _activeProfile) ...[
+                          const Text('My Active Shift', style: TextStyle(color: green, fontWeight: FontWeight.bold, fontSize: 12)),
                           Text(_activeOpeningEntry ?? '', style: const TextStyle(color: muted, fontSize: 12)),
                         ] else if (!_canSelect(item.name))
                           Text('Close $_activeProfile shift to switch', style: const TextStyle(color: muted, fontSize: 12))
-                        else if (item.isDefault)
-                          const Text('Default POS Profile', style: TextStyle(color: green, fontSize: 12)),
+                        else ...[
+                          const Text('Available', style: TextStyle(color: green, fontWeight: FontWeight.bold, fontSize: 12)),
+                          if (item.isDefault)
+                            const Text('Default POS Profile', style: TextStyle(color: muted, fontSize: 12)),
+                        ],
                       ],
                     ),
                     trailing: Icon(
@@ -252,6 +290,13 @@ class _LoginPageState extends State<LoginPage> {
           ],
         ),
       ),
+      TextButton.icon(
+        onPressed: _busy ? null : _refreshProfiles,
+        icon: const Icon(Icons.refresh),
+        label: const Text('Refresh Profile Status'),
+      ),
+      if (_selectedProfile == null)
+        const Text('No available POS profile. Refresh after the active shift is closed.', style: TextStyle(color: muted)),
       if (_error != null)
         Padding(padding: const EdgeInsets.only(top: 8), child: Text(_error!, style: const TextStyle(color: red))),
       const SizedBox(height: 16),
