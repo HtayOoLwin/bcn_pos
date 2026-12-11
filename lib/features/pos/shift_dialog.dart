@@ -16,7 +16,7 @@ Future<Map<String, dynamic>> shiftRequest(
         'pos_profile': setup.profile,
         if (setup.openingEntry != null) 'opening_entry': setup.openingEntry,
         if (amounts != null) 'amounts': jsonEncode(amounts),
-        if (snapshot != null) 'snapshot': snapshot,
+        'snapshot': ?snapshot,
       },
       options: Options(contentType: Headers.jsonContentType),
     );
@@ -176,11 +176,13 @@ class _ShiftDialogState extends State<ShiftDialog> {
         _uncertain = true;
       });
     } catch (error) {
-      if (mounted) setState(() {
-        _error = _describe(error);
-        _uncertain = true;
-        if (!widget.opening) _summary = null;
-      });
+      if (mounted) {
+        setState(() {
+          _error = _describe(error);
+          _uncertain = true;
+          if (!widget.opening) _summary = null;
+        });
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
