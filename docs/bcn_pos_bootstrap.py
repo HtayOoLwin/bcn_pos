@@ -51,6 +51,8 @@ if entries:
         frappe.throw("Existing shift is not assigned to this user. Contact administrator.")
     if requested and requested != selected:
         frappe.throw("Close the existing POS shift before changing profile.")
+    if not requested and len(options) > 1:
+        selected = None
 
 elif requested:
     for option in options:
@@ -67,7 +69,9 @@ if not selected:
     frappe.response["message"] = {
         "user": user,
         "requires_profile_selection": True,
-        "profiles": options
+        "profiles": options,
+        "active_profile": opening.pos_profile if opening else None,
+        "active_opening_entry": opening.name if opening else None
     }
 else:
     profile = frappe.get_doc("POS Profile", selected)
