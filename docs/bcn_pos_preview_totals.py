@@ -59,8 +59,33 @@ for row in items:
 invoice.set_missing_values()
 invoice.calculate_taxes_and_totals()
 
-if invoice.currency != profile.currency:
-    frappe.throw("Preview currency differs from POS Profile")
+# ERPNext POS Invoice intentionally uses the customer's default currency.
+# Keep standard invoice calculation intact; normalize the response only.
+company_currency = frappe.db.get_value("Company", profile.company, "default_currency")
+invoice_currency = invoice.currency
+if not invoice_currency or not profile.currency or not company_currency:
+    frappe.throw("Missing currency configuration")
+
+factor = 1
+if invoice_currency != profile.currency:
+    invoice_to_company = frappe.utils.flt(invoice.conversion_rate)
+    if invoice_currency == company_currency:
+        invoice_to_company = 1
+    if profile.currency == company_currency:
+        profile_to_company = 1
+    elif invoice.price_list_currency == profile.currency:
+        profile_to_company = frappe.utils.flt(invoice.plc_conversion_rate)
+    else:
+        profile_to_company = frappe.utils.flt(frappe.call(
+            "erpnext.setup.utils.get_exchange_rate",
+            from_currency=profile.currency,
+            to_currency=company_currency,
+            transaction_date=invoice.posting_date,
+            args="for_selling"
+        ))
+    if not (invoice_to_company > 0 and profile_to_company > 0):
+        frappe.throw("Valid exchange rate required for POS preview")
+    factor = invoice_to_company / profile_to_company
 
 subtotal = frappe.utils.flt(invoice.total)
 discount = frappe.utils.flt(invoice.discount_amount)
@@ -68,9 +93,17 @@ grand_total = frappe.utils.flt(invoice.grand_total)
 # Extra tax/charges above the item total (inclusive taxes are not added twice).
 additional_tax = grand_total - subtotal + discount
 frappe.response["message"] = {
-    "currency": invoice.currency,
-    "subtotal": subtotal,
-    "discount": discount,
-    "additional_tax": additional_tax,
-    "grand_total": grand_total
+    "currency": profile.currency,
+    "subtotal": subtotal * factor,
+    "discount": discount * factor,
+    "additional_tax": additional_tax * factor,
+    "grand_total": grand_total * factor,
+    "invoice_currency": invoice_currency,
+    "invoice_to_profile_rate": factor,
+    "invoice_totals": {
+        "subtotal": subtotal,
+        "discount": discount,
+        "additional_tax": additional_tax,
+        "grand_total": grand_total
+    }
 }
