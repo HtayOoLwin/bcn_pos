@@ -22,9 +22,21 @@ if not isinstance(amounts, dict):
 
 clearing_mode = "BCN POS Clearing"
 configured = [row.mode_of_payment for row in profile.payments]
-clearing_enabled = clearing_mode in configured
+clearing_enabled = bool(frappe.db.get_value("Company", profile.company, "custom_default_pos_clearing_account"))
 # Standard opening/closing amounts stay in USD; the snapshot retains native cash.
 if clearing_enabled:
+    clearing_account = frappe.db.get_value("Company", profile.company, "custom_default_pos_clearing_account")
+    if not clearing_account:
+        frappe.throw("Set Default POS Clearing Account in Company")
+    clearing_mop = frappe.get_doc("Mode of Payment", clearing_mode)
+    if not clearing_mop.enabled or clearing_mop.type != "General":
+        frappe.throw("BCN POS Clearing must be an enabled General Mode of Payment")
+    mapped = [row.default_account for row in clearing_mop.accounts if row.company == profile.company]
+    if mapped != [clearing_account]:
+        frappe.throw("BCN POS Clearing company mapping must match Company Default POS Clearing Account")
+    clearing_info = frappe.db.get_value("Account", clearing_account, ["company", "account_currency", "root_type", "account_type", "is_group", "disabled"], as_dict=True)
+    if not clearing_info or clearing_info.company != profile.company or clearing_info.account_currency != "USD" or clearing_info.root_type != "Asset" or clearing_info.account_type not in ("", None, "Current Asset") or clearing_info.is_group or clearing_info.disabled:
+        frappe.throw("Invalid Company Default POS Clearing Account")
     if profile.currency != "USD" or frappe.db.get_value("Company", profile.company, "default_currency") != "USD":
         frappe.throw("Clearing shift requires USD company and profile currency")
     if not frappe.get_meta("POS Opening Entry").get_field("custom_bcn_cash_snapshot") or not frappe.get_meta("POS Closing Entry").get_field("custom_bcn_cash_snapshot"):
@@ -32,15 +44,15 @@ if clearing_enabled:
     if not frappe.db.exists("Server Script", {"name": "BCN POS Clearing Closing Guard", "disabled": 0}):
         frappe.throw("Install clearing closing guard")
     # This first version accepts two physical cash modes only.
-    if set(configured) != set(("Cash USD", "Cash KHR", clearing_mode)):
-        frappe.throw("Clearing shift pilot requires Cash USD, Cash KHR and BCN POS Clearing only")
-    accounts = {}
-    for mode in configured:
+    if set(configured) - set((clearing_mode,)) != set(("Cash USD", "Cash KHR")):
+        frappe.throw("Clearing shift pilot requires Cash USD and Cash KHR only")
+    accounts = {clearing_mode: clearing_account}
+    for mode in ("Cash USD", "Cash KHR"):
         mop = frappe.get_doc("Mode of Payment", mode)
         for mapping in mop.accounts:
             if mapping.company == profile.company:
                 accounts[mode] = mapping.default_account
-    if set(accounts.keys()) != set(configured) or len(set(accounts.values())) != 3:
+    if set(accounts.keys()) != set(("Cash USD", "Cash KHR", clearing_mode)) or len(set(accounts.values())) != 3:
         frappe.throw("Configure all three distinct payment accounts")
     for mode in accounts:
         acc = frappe.db.get_value("Account", accounts[mode], ["company", "account_currency", "root_type", "account_type", "is_group", "disabled"], as_dict=True)
@@ -88,7 +100,6 @@ if action == "open":
             value = frappe.utils.flt(value / rate if mode == "Cash KHR" else value, 2)
         opening.append("balance_details", {"mode_of_payment": mode, "opening_amount": value})
     if clearing_enabled:
-        opening.append("balance_details", {"mode_of_payment": clearing_mode, "opening_amount": 0})
         opening.custom_bcn_cash_snapshot = json.dumps({"version": 1, "usd_to_khr": rate, "native": native, "accounts": accounts})
     opening.insert()
     opening.submit()
@@ -140,7 +151,7 @@ elif action in ("summary", "close", "status"):
         })
         if opening.get("custom_bcn_cash_snapshot"):
             if not clearing_enabled:
-                frappe.throw("Restore the clearing mode to close this shift")
+                frappe.throw("Restore the Company clearing account to close this shift")
             opened = json.loads(opening.custom_bcn_cash_snapshot)
             if opened.get("version") != 1 or opened.get("accounts") != accounts:
                 frappe.throw("Opening payment mapping changed")
