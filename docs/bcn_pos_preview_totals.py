@@ -15,7 +15,9 @@ if not assigned or profile.disabled:
 
 customer = frappe.get_doc("Customer", frappe.form_dict.get("customer"))
 customer.check_permission("read")
-items = frappe.parse_json(frappe.form_dict.get("items") or "[]")
+items = frappe.form_dict.get("items") or "[]"
+if isinstance(items, str):
+    items = json.loads(items)
 if not isinstance(items, list) or not items or len(items) > 500:
     frappe.throw("Invalid cart items")
 
