@@ -9,7 +9,8 @@ if doc.is_return and doc.return_against:
     previous = frappe.db.get_value("POS Invoice", doc.return_against, "custom_bcn_tender_details")
     if previous and json.loads(previous).get("strategy") == "bcn_clearing_v1":
         frappe.throw("Clearing pilot returns require a paired refund workflow; do not submit a standard POS return")
-if clearing_mode in profile_modes:
+clearing_account = frappe.db.get_value("Company", doc.company, "custom_default_pos_clearing_account")
+if clearing_account and set(("Cash USD", "Cash KHR")).issubset(set(profile_modes)):
     if doc.is_return:
         frappe.throw("Returns are disabled in the clearing pilot")
     if not doc.get("custom_bcn_tender_details"):
@@ -17,6 +18,8 @@ if clearing_mode in profile_modes:
     details = json.loads(doc.custom_bcn_tender_details)
     if details.get("strategy") != "bcn_clearing_v1" or details.get("request_id") != doc.get("custom_bcn_payment_request_id") or details.get("invoice_currency") != doc.currency:
         frappe.throw("Invalid clearing payment details")
+    if details.get("accounts", {}).get(clearing_mode) != clearing_account:
+        frappe.throw("Clearing account differs from Company default")
     journal = frappe.get_doc("Journal Entry", details.get("journal_entry"))
     if journal.docstatus != 1 or journal.company != doc.company or journal.user_remark != "BCN POS Clearing: " + doc.name + " / " + details["request_id"]:
         frappe.throw("Missing or invalid paired cash journal")
