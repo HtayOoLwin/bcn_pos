@@ -215,7 +215,6 @@ class _LiveCartPageState extends State<LiveCartPage> {
   ({Decimal subtotal, Decimal discount, Decimal tax, Decimal total})? _preview;
   String? _previewError;
   bool _previewLoading = false;
-  bool _silentPreview = false;
 
   void _refreshTotals() {
     _schedulePreview(immediate: true);
@@ -235,7 +234,6 @@ class _LiveCartPageState extends State<LiveCartPage> {
       }
       _previewError = null;
       _previewLoading = _cart.isNotEmpty;
-      _silentPreview = silent;
     });
     if (_cart.isEmpty) return;
     if (immediate) {
@@ -605,9 +603,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
                           const Divider(height: 16),
                           Text('ESTIMATED TOTAL · $_primaryCurrency', style: const TextStyle(color: muted)),
                           Align(alignment: Alignment.centerRight, child: _dualAmount(_preview?.total ?? _total, large: true)),
-                          if (_previewLoading && !_silentPreview) const LinearProgressIndicator(),
                           if (_previewError != null) Text(_previewError!, style: const TextStyle(color: red, fontSize: 12)),
-                          if (_exchangeLoading) const LinearProgressIndicator(),
                           if (_exchange != null)
                             Text('1 USD = ${_money(_exchange!.usdToKhr, "KHR")}',
                               textAlign: TextAlign.right,
