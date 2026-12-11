@@ -16,6 +16,8 @@ import 'models.dart';
 import 'pos_dialogs.dart';
 import 'shift_dialog.dart';
 import 'live_payment_dialog.dart';
+import 'live_payment_service.dart';
+import 'package:uuid/uuid.dart';
 
 class LiveCartPage extends StatefulWidget {
   const LiveCartPage({super.key, required this.session, required this.setup});
@@ -138,6 +140,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
     super.initState();
     _loadDefaultCustomer();
     _loadExchange();
+    _refreshPendingPayment();
     _query.addListener(_updateSuggestions);
     _syncCatalog();
     if (widget.setup.customer.trim().isEmpty) {
@@ -164,7 +167,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
   }
 
   Future<void> _chooseCustomer() async {
-    if (_busy) return;
+    if (_busy || _paymentLocked()) return;
     setState(() => _busy = true);
     try {
       final selected = await showDialog<Customer>(
@@ -336,7 +339,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
   bool _searching = false;
 
   Future<void> _search() async {
-    if (_busy && !_searching) return;
+    if ((_busy && !_searching) || _paymentLocked()) return;
     final term = _query.text.trim();
     if (_searching && term.isEmpty) return;
     _query.clear();
@@ -408,6 +411,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
   }
 
   void _addItem(LiveItem item) {
+    if (_paymentLocked()) return;
     setState(() {
       final index = _cart.indexWhere((row) =>
           row.item.code == item.code &&
@@ -433,7 +437,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
   }
 
   void _quantity(int index, int qty) {
-    if (_busy || index < 0 || index >= _cart.length) return;
+    if (_busy || index < 0 || index >= _cart.length || _paymentLocked()) return;
     setState(() {
       final row = _cart[index];
       if (qty <= 0) {
@@ -449,17 +453,132 @@ class _LiveCartPageState extends State<LiveCartPage> {
     _restoreScanFocus();
   }
 
-  bool get _canPay => !_busy && _cart.isNotEmpty &&
-      !_previewLoading && _previewError == null && _preview != null &&
-      _customer.code.trim().isNotEmpty && widget.setup.openingEntry != null &&
-      widget.setup.payments.isNotEmpty;
+  late final _paymentService = LivePaymentService(widget.session, widget.setup.profile);
+  bool _paymentChecking = true;
+  bool _hasPendingPayment = false;
+  String? _pendingCartId;
+  Map<String, dynamic>? _lastReceipt;
+
+  Future<void> _refreshPendingPayment() async {
+    try {
+      final pending = await _paymentService.pending();
+      if (mounted) {
+        setState(() {
+          _hasPendingPayment = pending != null;
+          _paymentChecking = false;
+          if (pending == null) {
+            _pendingCartId = null;
+          }
+        });
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _hasPendingPayment = true;
+          _paymentChecking = false;
+        });
+        _showSearchError(LivePaymentService.describe(error));
+      }
+    }
+  }
+
+  bool _paymentLocked() {
+    if (_paymentChecking || _hasPendingPayment) {
+      _showSearchError('Check or resolve the previous payment with F8 first.');
+      return true;
+    }
+    return false;
+  }
+
+  bool get _canPay => !_busy && !_paymentChecking &&
+      (_hasPendingPayment || (_cart.isNotEmpty &&
+        !_previewLoading && _previewError == null && _preview != null &&
+        _customer.code.trim().isNotEmpty && widget.setup.openingEntry != null &&
+        widget.setup.payments.isNotEmpty));
+
+  Future<void> _finishPayment(Map<String, dynamic> receipt, {required bool clearCart}) async {
+    if (!mounted) return;
+    setState(() {
+      _lastReceipt = receipt;
+      if (clearCart) {
+        _cart.clear();
+        _selected = -1;
+        _page = 0;
+        _query.clear();
+        _suggestions = [];
+      }
+    });
+    if (clearCart) {
+      _schedulePreview();
+    }
+    final name = receipt['name'];
+    _showSearchError('Payment submitted: $name');
+    try {
+      final printed = await _paymentService.printReceipt(receipt);
+      if (mounted && !printed) {
+        _showSearchError('Invoice $name submitted. Printing cancelled or unsuccessful. Use F10 to reprint.');
+      }
+    } catch (error) {
+      if (mounted) {
+        _showSearchError('Invoice $name submitted. Print failed. Use F10 to reprint.');
+      }
+      debugPrint('POS receipt print: $error');
+    }
+  }
+
+  Future<void> _reprintLast() async {
+    final receipt = _lastReceipt;
+    if (_busy || receipt == null) return;
+    setState(() => _busy = true);
+    try {
+      if (!await _paymentService.printReceipt(receipt) && mounted) {
+        _showSearchError('Printing cancelled or unsuccessful.');
+      }
+    } catch (error) {
+      if (mounted) {
+        _showSearchError('Print failed. Reprint the invoice in ERPNext.');
+      }
+      debugPrint('POS receipt reprint: $error');
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+        _restoreScanFocus();
+      }
+    }
+  }
 
   Future<void> _openPayment() async {
     if (!_canPay) return;
-    final total = _preview!.total;
     setState(() => _busy = true);
     try {
-      await showDialog<void>(
+      final pending = await _paymentService.pending();
+      if (!mounted) return;
+      if (pending != null) {
+        final retry = await showDialog<bool>(
+          context: context,
+          barrierDismissible: false,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Resolve previous payment'),
+            content: const Text('A previous payment may have been submitted. Check ERPNext and, only if missing, retry the exact same request. No new sale will be created if it already exists.'),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Check / retry')),
+            ],
+          ),
+        );
+        if (retry != true || !mounted) return;
+        final receipt = await _paymentService.resume(pending);
+        final sameCart = _pendingCartId == pending['request_id'];
+        await _finishPayment(receipt, clearCart: sameCart);
+        if (mounted && !sameCart && _cart.isNotEmpty) {
+          _showSearchError('Previous payment resolved. Current cart was not changed.');
+        }
+        return;
+      }
+      final preview = _preview;
+      if (preview == null || _cart.isEmpty || _previewLoading) return;
+      final total = preview.total;
+      final tenders = await showDialog<Map<String, double>>(
         context: context,
         builder: (_) => LivePaymentDialog(
           customer: _customer.code,
@@ -470,16 +589,42 @@ class _LiveCartPageState extends State<LiveCartPage> {
           exchange: _exchange,
         ),
       );
+      if (!mounted || tenders == null) return;
+      final requestId = const Uuid().v4();
+      final payload = <String, dynamic>{
+        'request_id': requestId,
+        'pos_profile': widget.setup.profile,
+        'opening_entry': widget.setup.openingEntry,
+        'customer': _customer.code,
+        'expected_total': total.toString(),
+        'items': jsonEncode(_cart.map((row) => {
+          'item_code': row.item.code,
+          'uom': row.item.uom,
+          'qty': row.qty,
+        }).toList()),
+        'tenders': jsonEncode(tenders),
+      };
+      _pendingCartId = requestId;
+      final receipt = await _paymentService.submit(payload);
+      await _finishPayment(receipt, clearCart: true);
+    } catch (error) {
+      if (mounted) {
+        _showSearchError(LivePaymentService.describe(error));
+      }
+      debugPrint('POS complete payment: $error');
     } finally {
       if (mounted) {
-        setState(() => _busy = false);
-        _restoreScanFocus();
+        await _refreshPendingPayment();
+        if (mounted) {
+          setState(() => _busy = false);
+          _restoreScanFocus();
+        }
       }
     }
   }
 
   Future<void> _closeShift() async {
-    if (_busy || widget.setup.openingEntry == null) return;
+    if (_busy || widget.setup.openingEntry == null || _paymentLocked()) return;
     if (_cart.isNotEmpty) {
       _showSearchError('Clear or complete the unsaved cart before closing the shift.');
       return;
@@ -503,7 +648,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
   }
 
   Future<void> _exit() async {
-    if (_busy) return;
+    if (_busy || _paymentLocked()) return;
     if (_cart.isNotEmpty) {
       final discard = await showDialog<bool>(
         context: context,
@@ -694,7 +839,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
       ('F2 Search', _busy ? null : _search),
       ('F3 Qty', _busy || _selected < 0 ? null : _editQuantity),
       ('F4 Hold', null), ('F5 Recall', null), ('F6 Customer', _busy ? null : _chooseCustomer),
-      ('F7 Discount', null), ('F9 History', null), ('F10 Reprint', null),
+      ('F7 Discount', null), ('F9 History', null), ('F10 Reprint', _busy || _lastReceipt == null ? null : _reprintLast),
     ];
     return CallbackShortcuts(
       bindings: {
@@ -702,6 +847,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
         const SingleActivator(LogicalKeyboardKey.f3): _editQuantity,
         const SingleActivator(LogicalKeyboardKey.f6): _chooseCustomer,
         const SingleActivator(LogicalKeyboardKey.f8): _openPayment,
+        const SingleActivator(LogicalKeyboardKey.f10): _reprintLast,
       },
       child: Focus(
         child: Scaffold(body: Column(children: [
