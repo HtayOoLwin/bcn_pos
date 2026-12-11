@@ -12,10 +12,11 @@ class PosHeader extends StatelessWidget {
     this.branch = 'Branch 01 / Counter 01',
     this.operatorLabel = '● Local demo   |   Cashier 01',
     this.onExit,
+    this.onCloseShift,
     this.exitLabel = 'Exit',
   });
   final Customer customer;
-  final VoidCallback? onCustomer, onExit;
+  final VoidCallback? onCustomer, onExit, onCloseShift;
   final String branch, operatorLabel, exitLabel;
   @override
   Widget build(BuildContext context) => Container(
@@ -97,6 +98,10 @@ class PosHeader extends StatelessWidget {
         const SizedBox(width: 16),
         Flexible(child: Text(operatorLabel, overflow: TextOverflow.ellipsis,
           style: const TextStyle(color: Colors.white))),
+        if (onCloseShift != null) ...[
+          const SizedBox(width: 8),
+          TextButton(onPressed: onCloseShift, style: TextButton.styleFrom(foregroundColor: Colors.white), child: const Text('Close Shift')),
+        ],
         if (onExit != null) ...[
           const SizedBox(width: 12),
           TextButton(onPressed: onExit, style: TextButton.styleFrom(foregroundColor: Colors.white), child: Text(exitLabel)),
