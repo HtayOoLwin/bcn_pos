@@ -8,10 +8,13 @@ import 'live_exchange.dart';
 class LivePaymentDialog extends StatefulWidget {
   const LivePaymentDialog({
     super.key, required this.customer, required this.currency,
+    this.customerCurrency,
     required this.total, required this.modes, required this.exchange,
   });
 
   final String customer, currency;
+  final String? customerCurrency;
+  String get displayCurrency => customerCurrency ?? currency;
   final Decimal total;
   final List<String> modes;
   final LiveExchange? exchange;
@@ -25,7 +28,13 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
     for (final mode in widget.modes.toSet()) mode: TextEditingController(),
   };
 
-  late String _selectedMode = _inputs.keys.first;
+  late String _selectedMode = _inputs.keys.firstWhere(
+    (mode) => _currency(mode) == widget.displayCurrency && mode.toLowerCase().contains('cash'),
+    orElse: () => _inputs.keys.firstWhere(
+      (mode) => _currency(mode) == widget.displayCurrency,
+      orElse: () => _inputs.keys.first,
+    ),
+  );
   final _amountFocus = FocusNode();
 
   void _selectMode(String mode) {
@@ -95,7 +104,10 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
         (difference < Decimal.zero ? -difference : Decimal.zero);
     final change = difference == null ? null :
         (difference > Decimal.zero ? difference : Decimal.zero);
-    final other = widget.currency == 'USD' ? 'KHR' : widget.currency == 'KHR' ? 'USD' : null;
+    final primary = widget.displayCurrency;
+    final other = primary == 'USD' ? 'KHR' : primary == 'KHR' ? 'USD' : null;
+    Decimal? displayAmount(Decimal? amount, String currency) =>
+        amount == null ? null : _convert(amount, widget.currency, currency);
     final invalid = received == null;
     final short = remaining != null && remaining > Decimal.zero;
     final statusColor = invalid || short ? red : green;
@@ -105,7 +117,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
     Widget summaryLine(String label, Decimal? amount) => Row(
       children: [
         Expanded(child: Text(label, style: const TextStyle(color: muted))),
-        Text(_money(amount, widget.currency), style: const TextStyle(fontWeight: FontWeight.w600)),
+        Text(_money(displayAmount(amount, primary), primary), style: const TextStyle(fontWeight: FontWeight.w600)),
       ],
     );
 
@@ -136,9 +148,9 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
               Text(widget.customer, textAlign: TextAlign.center,
                 style: const TextStyle(color: muted, fontSize: 13)),
               const SizedBox(height: 6),
-              const Text('AMOUNT DUE', textAlign: TextAlign.center,
-                style: TextStyle(color: muted, fontSize: 12, letterSpacing: 1.2, fontWeight: FontWeight.w600)),
-              FittedBox(fit: BoxFit.scaleDown, child: Text(_money(widget.total, widget.currency),
+              Text('AMOUNT DUE · $primary', textAlign: TextAlign.center,
+                style: const TextStyle(color: muted, fontSize: 12, letterSpacing: 1.2, fontWeight: FontWeight.w600)),
+              FittedBox(fit: BoxFit.scaleDown, child: Text(_money(displayAmount(widget.total, primary), primary),
                 style: const TextStyle(fontSize: 56, color: green, fontWeight: FontWeight.w700))),
               if (other != null)
                 Text(_money(totalSecondary, other), textAlign: TextAlign.center,
@@ -208,7 +220,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                   Expanded(child: Text(invalid ? 'Check payment amounts' : short ? 'Balance due' : 'Change',
                     style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: statusColor))),
                   Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                    Text(_money(short ? remaining : change, widget.currency),
+                    Text(_money(displayAmount(short ? remaining : change, primary), primary),
                       style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold, color: statusColor)),
                     if (other != null)
                       Text(_money(invalid ? null : _convert((short ? remaining : change)!, widget.currency, other), other),
