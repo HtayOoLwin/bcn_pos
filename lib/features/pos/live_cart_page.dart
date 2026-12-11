@@ -464,6 +464,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
         builder: (_) => LivePaymentDialog(
           customer: _customer.code,
           currency: widget.setup.currency,
+          customerCurrency: _primaryCurrency,
           total: total,
           modes: widget.setup.payments,
           exchange: _exchange,
