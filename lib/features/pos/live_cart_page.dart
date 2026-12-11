@@ -607,7 +607,6 @@ class _LiveCartPageState extends State<LiveCartPage> {
                           Align(alignment: Alignment.centerRight, child: _dualAmount(_preview?.total ?? _total, large: true)),
                           if (_previewLoading && !_silentPreview) const LinearProgressIndicator(),
                           if (_previewError != null) Text(_previewError!, style: const TextStyle(color: red, fontSize: 12)),
-                          if (_preview == null && _cart.isNotEmpty && !(_previewLoading && _silentPreview)) const Text('Total before server adjustments', style: TextStyle(color: muted, fontSize: 12)),
                           if (_exchangeLoading) const LinearProgressIndicator(),
                           if (_exchange != null)
                             Text('1 USD = ${_money(_exchange!.usdToKhr, "KHR")}',
