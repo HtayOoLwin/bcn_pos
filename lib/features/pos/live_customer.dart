@@ -51,7 +51,11 @@ class LiveCustomerService {
     );
     final row = response.data?['data'];
     if (row is! Map || row['disabled'] == 1 || row['disabled'] == true) return null;
-    return _parse(row);
+    final customer = _parse(row);
+    if (customer.code.trim().isEmpty || customer.code != code) {
+      return null;
+    }
+    return customer;
   }
 }
 
