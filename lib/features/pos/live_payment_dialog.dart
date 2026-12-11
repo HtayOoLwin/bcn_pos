@@ -4,7 +4,7 @@ import 'package:intl/intl.dart';
 import '../../core/theme.dart';
 import 'live_exchange.dart';
 
-/// Tender calculation only. No invoice or payment is posted by this dialog.
+/// Collect tender amounts. The cart posts a validated payment after confirmation.
 class LivePaymentDialog extends StatefulWidget {
   const LivePaymentDialog({
     super.key, required this.customer, required this.currency,
@@ -99,7 +99,9 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
   @override
   Widget build(BuildContext context) {
     final received = _received;
-    final difference = received == null ? null : received - widget.total;
+    final payable = Decimal.parse(double.parse(widget.total.toString())
+        .toStringAsFixed(widget.currency == 'KHR' ? 0 : 2));
+    final difference = received == null ? null : received - payable;
     final remaining = difference == null ? null :
         (difference < Decimal.zero ? -difference : Decimal.zero);
     final change = difference == null ? null :
@@ -116,6 +118,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
 
     final selectedInput = _inputs[_selectedMode]!;
     final statusAmount = short ? remaining : change;
+    final canComplete = !invalid && !short && payable > Decimal.zero;
 
     Widget summaryLine(String label, Decimal? amount) => Row(
       children: [
@@ -268,7 +271,29 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                     SizedBox(height: 40, child: FilledButton(
                       style: FilledButton.styleFrom(backgroundColor: green,
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8))),
-                      onPressed: null,
+                      onPressed: canComplete ? () {
+                        final amounts = <String, double>{};
+                        for (final mode in _inputs.keys) {
+                          final amount = _amount(mode);
+                          if (amount == null) { return; }
+                          if (amount > Decimal.zero) {
+                            amounts[mode] = double.parse(amount.toString());
+                          }
+                        }
+                        if (widget.displayCurrency != widget.currency ||
+                            amounts.keys.any((mode) => mode != 'Cash ${widget.currency}')) {
+                          showDialog<void>(
+                            context: context,
+                            builder: (ctx) => AlertDialog(
+                              title: const Text('Payment configuration required'),
+                              content: const Text('This first posting version supports cash in the POS Profile and Company currency only. Multi-currency invoice posting, split currencies and non-cash account mapping must be configured before completing this sale.'),
+                              actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
+                            ),
+                          );
+                          return;
+                        }
+                        Navigator.pop(context, amounts);
+                      } : null,
                       child: const Text('Complete payment and print', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
                     )),
                   ]),
