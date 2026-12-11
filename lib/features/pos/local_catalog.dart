@@ -143,17 +143,26 @@ class LocalCatalog {
     if (meta.isEmpty) return [];
     final generation = meta.first['generation'];
     final normalized = key(term);
+    final upper = '$normalized\u{10ffff}';
     final results = prefix
-      ? db.select(
-          "SELECT * FROM catalog_items WHERE scope=? AND generation=? AND ((name_key>=? AND name_key<?) OR (code_key>=? AND code_key<?)) ORDER BY name_key LIMIT 15 OFFSET ?",
-          [_scope,generation,normalized,'$normalized\u{10ffff}',normalized,'$normalized\u{10ffff}',offset])
-      : db.select(
-          'SELECT i.* FROM catalog_items i WHERE i.scope=? AND i.generation=? AND (i.code_key=? OR i.name_key=? OR i.code IN (SELECT b.code FROM catalog_barcodes b WHERE b.scope=? AND b.generation=? AND b.barcode=?)) LIMIT 2',
-          [_scope,generation,normalized,normalized,_scope,generation,term.trim()]);
+        ? db.select(
+            'SELECT * FROM (SELECT * FROM catalog_items WHERE scope=? AND generation=? AND name_key>=? AND name_key<? UNION SELECT * FROM catalog_items WHERE scope=? AND generation=? AND code_key>=? AND code_key<?) ORDER BY name_key LIMIT 15 OFFSET ?',
+            [_scope,generation,normalized,upper,_scope,generation,normalized,upper,offset],
+          )
+        : db.select(
+            'SELECT * FROM catalog_items WHERE scope=? AND generation=? AND code_key=? UNION SELECT * FROM catalog_items WHERE scope=? AND generation=? AND name_key=? UNION SELECT i.* FROM catalog_barcodes b JOIN catalog_items i ON i.scope=b.scope AND i.generation=b.generation AND i.code=b.code WHERE b.scope=? AND b.generation=? AND b.barcode=? LIMIT 2',
+            [_scope,generation,normalized,_scope,generation,normalized,_scope,generation,term.trim()],
+          );
     return results.map((row) => <String,Object?>{
-      'item_code':row['code'], 'item_name':row['name'], 'uom':row['uom'],
-      'currency':row['currency'], 'price_list_rate':row['rate'],
-      if (!prefix) 'barcode':term.trim(),
+      'item_code': row['code'],
+      'item_name': row['name'],
+      'uom': row['uom'],
+      'currency': row['currency'],
+      'price_list_rate': row['rate'],
+      if (!prefix && db.select(
+        'SELECT 1 FROM catalog_barcodes WHERE scope=? AND generation=? AND barcode=? AND code=?',
+        [_scope,generation,term.trim(),row['code']],
+      ).isNotEmpty) 'barcode': term.trim(),
     }).toList();
   }
 
