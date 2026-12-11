@@ -80,7 +80,7 @@ class LivePaymentService {
       } catch (_) {
         // Unknown network state: retain the same request ID.
       }
-      if (status?['status'] == 'Submitted') return _accepted(status!);
+      if (status != null && status['status'] == 'Submitted') return _accepted(status);
       final code = error.response?.statusCode;
       final rejected = code == 401 || code == 403 || code == 404 ||
           code == 417 || code == 422;
@@ -114,7 +114,6 @@ class LivePaymentService {
         'doctype': 'POS Invoice',
         'name': name,
         'format': receipt['print_format'] ?? 'Standard',
-        'no_letterhead': 1,
       },
       options: Options(responseType: ResponseType.bytes),
     );
