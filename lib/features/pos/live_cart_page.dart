@@ -14,6 +14,7 @@ import 'pos_bootstrap.dart';
 import 'pos_widgets.dart';
 import 'models.dart';
 import 'pos_dialogs.dart';
+import 'shift_dialog.dart';
 
 class LiveCartPage extends StatefulWidget {
   const LiveCartPage({super.key, required this.session, required this.setup});
@@ -417,6 +418,30 @@ class _LiveCartPageState extends State<LiveCartPage> {
     _restoreScanFocus();
   }
 
+  Future<void> _closeShift() async {
+    if (_busy || widget.setup.openingEntry == null) return;
+    if (_cart.isNotEmpty) {
+      _showSearchError('Clear or complete the unsaved cart before closing the shift.');
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      final closed = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => ShiftDialog(session: widget.session, setup: widget.setup, opening: false),
+      );
+      if (mounted && closed == true) {
+        Navigator.of(context).pop(true);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+        _restoreScanFocus();
+      }
+    }
+  }
+
   Future<void> _exit() async {
     if (_busy) return;
     if (_cart.isNotEmpty) {
@@ -625,7 +650,8 @@ class _LiveCartPageState extends State<LiveCartPage> {
       child: Focus(
         child: Scaffold(body: Column(children: [
           PosHeader(customer: _customer, onCustomer: _busy ? null : _chooseCustomer, branch: setup.profile,
-            operatorLabel: '● Live | ${widget.session.fullName}', onExit: _busy ? null : _exit, exitLabel: 'Sign Out'),
+            operatorLabel: '● Shift Open | ${widget.session.fullName}', onExit: _busy ? null : _exit, exitLabel: 'Sign Out',
+            onCloseShift: _busy ? null : _closeShift),
           Expanded(child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
             child: Column(children: [
