@@ -24,11 +24,19 @@ for row in profile.payments:
             if account.company != profile.company or account.is_group or account.disabled:
                 frappe.throw("Invalid payment account: " + mode.name)
             modes[mode.name] = {"account": account.name, "currency": account.account_currency, "type": mode.type, "account_type": account.account_type}
-if clearing_mode not in modes:
-    frappe.throw("Add BCN POS Clearing Mode of Payment to this POS Profile")
-clearing = modes[clearing_mode]
-if clearing["currency"] != "USD" or clearing["type"] != "General":
-    frappe.throw("Clearing mode must use a USD account and General type")
+clearing_account = frappe.db.get_value("Company", profile.company, "custom_default_pos_clearing_account")
+if not clearing_account:
+    frappe.throw("Set Default POS Clearing Account in Company")
+clearing_mop = frappe.get_doc("Mode of Payment", clearing_mode)
+if not clearing_mop.enabled or clearing_mop.type != "General":
+    frappe.throw("BCN POS Clearing must be an enabled General Mode of Payment")
+mapped = [row.default_account for row in clearing_mop.accounts if row.company == profile.company]
+if mapped != [clearing_account]:
+    frappe.throw("BCN POS Clearing company mapping must match Company Default POS Clearing Account")
+clearing_info = frappe.db.get_value("Account", clearing_account, ["company", "account_currency", "root_type", "account_type", "is_group", "disabled"], as_dict=True)
+if not clearing_info or clearing_info.company != profile.company or clearing_info.account_currency != "USD" or clearing_info.root_type != "Asset" or clearing_info.account_type not in ("", None, "Current Asset") or clearing_info.is_group or clearing_info.disabled:
+    frappe.throw("Invalid Company Default POS Clearing Account")
+clearing = {"account": clearing_account, "currency": "USD", "type": "General"}
 for cash in ("Cash USD", "Cash KHR"):
     if cash not in modes or modes[cash]["type"] != "Cash" or modes[cash]["currency"] != cash[-3:] or modes[cash]["account"] == clearing["account"]:
         frappe.throw("Invalid cash account: " + cash)
