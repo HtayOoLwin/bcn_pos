@@ -90,6 +90,8 @@ else:
     profile.check_permission("read")
     payments = []
     for row in profile.payments:
+        if row.mode_of_payment == "BCN POS Clearing":
+            continue
         payments.append({
             "mode_of_payment": row.mode_of_payment,
             "default": row.default
