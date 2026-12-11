@@ -165,17 +165,9 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                     SizedBox(height: 54, child: FittedBox(fit: BoxFit.scaleDown,
                       child: Text(_money(displayAmount(widget.total, primary), primary),
                         style: const TextStyle(fontSize: 46, color: green, fontWeight: FontWeight.w700)))),
-                    if (other != null || widget.exchange != null)
-                      Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                        if (other != null)
-                          Text(_money(totalSecondary, other),
-                            style: const TextStyle(fontSize: 18, color: muted, fontWeight: FontWeight.w500)),
-                        if (other != null && widget.exchange != null)
-                          const Padding(padding: EdgeInsets.symmetric(horizontal: 10), child: Text('·')),
-                        if (widget.exchange != null)
-                          Text('1 USD = ${_money(widget.exchange!.usdToKhr, "KHR")}',
-                            style: const TextStyle(color: muted, fontSize: 11)),
-                      ]),
+                    if (other != null)
+                      Text(_money(totalSecondary, other), textAlign: TextAlign.center,
+                        style: const TextStyle(fontSize: 18, color: muted, fontWeight: FontWeight.w500)),
                     const SizedBox(height: 12),
                     const Text('Payment method', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
                     const SizedBox(height: 4),
@@ -251,7 +243,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                     ])),
                     summaryLine('Total received', received),
                     const SizedBox(height: 3),
-                    summaryLine('Balance due', remaining),
+                    summaryLine('Balance', remaining),
                     const SizedBox(height: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
@@ -260,7 +252,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: Row(children: [
-                        Expanded(child: Text(invalid ? 'Check payment amounts' : short ? 'Balance due' : 'Change',
+                        Expanded(child: Text(invalid ? 'Check payment amounts' : short ? 'Balance' : 'Change',
                           style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: statusColor))),
                         Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
                           Text(_money(displayAmount(statusAmount, primary), primary),
@@ -278,9 +270,6 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                       onPressed: null,
                       child: const Text('Complete payment and print', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
                     )),
-                    const SizedBox(height: 5),
-                    const Text('Preview only · Invoice posting and printing not connected',
-                      textAlign: TextAlign.center, style: TextStyle(color: muted, fontSize: 11)),
                   ]),
                 ),
               ]),
