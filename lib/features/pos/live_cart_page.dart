@@ -577,32 +577,58 @@ class _LiveCartPageState extends State<LiveCartPage> {
       }
       final preview = _preview;
       if (preview == null || _cart.isEmpty || _previewLoading) return;
-      final total = preview.total;
-      final tenders = await showDialog<Map<String, double>>(
-        context: context,
-        builder: (_) => LivePaymentDialog(
-          customer: _customer.code,
-          currency: widget.setup.currency,
-          customerCurrency: _primaryCurrency,
-          total: total,
-          modes: widget.setup.payments,
-          exchange: _exchange,
-        ),
-      );
-      if (!mounted || tenders == null) return;
       final requestId = const Uuid().v4();
-      final payload = <String, dynamic>{
+      final items = jsonEncode(_cart.map((row) => {
+        'item_code': row.item.code,
+        'uom': row.item.uom,
+        'qty': row.qty,
+      }).toList());
+      final basePayload = <String, dynamic>{
         'request_id': requestId,
         'pos_profile': widget.setup.profile,
         'opening_entry': widget.setup.openingEntry,
         'customer': _customer.code,
+        'items': items,
+      };
+      final response = await widget.session.client.post<Map<String, dynamic>>(
+        'api/method/bcn_pos_complete_payment',
+        data: {...basePayload, 'action': 'quote'},
+        options: Options(contentType: Headers.jsonContentType),
+      );
+      if (!mounted) return;
+      final quote = response.data?['message'];
+      if (quote is! Map || quote['status'] != 'Ready' || quote['request_id'] != requestId) {
+        throw const FormatException('Invalid payment quote. Check the updated server script.');
+      }
+      final currency = quote['currency'].toString();
+      final total = Decimal.parse(quote['payable'].toString());
+      final rate = Decimal.parse(quote['usd_to_khr'].toString());
+      final modes = quote['modes'];
+      if (!LiveExchange.supports(currency) || total <= Decimal.zero ||
+          rate <= Decimal.zero || modes is! List || modes.isEmpty) {
+        throw const FormatException('Invalid currency or tender setup.');
+      }
+      final quoteExchange = LiveExchange(rate);
+      final tender = await showDialog<Map<String, dynamic>>(
+        context: context,
+        builder: (_) => LivePaymentDialog(
+          customer: _customer.code,
+          currency: currency,
+          customerCurrency: currency,
+          total: total,
+          modes: modes.map((mode) => mode.toString()).toList(),
+          exchange: quoteExchange,
+        ),
+      );
+      if (!mounted || tender == null) return;
+      final payload = <String, dynamic>{
+        ...basePayload,
         'expected_total': total.toString(),
-        'items': jsonEncode(_cart.map((row) => {
-          'item_code': row.item.code,
-          'uom': row.item.uom,
-          'qty': row.qty,
-        }).toList()),
-        'tenders': jsonEncode(tenders),
+        'expected_currency': currency,
+        'expected_rate': rate.toString(),
+        'tenders': jsonEncode(tender['tenders']),
+        'change_currency': tender['change_currency'],
+        'change_amount': tender['change_amount'],
       };
       _pendingCartId = requestId;
       final receipt = await _paymentService.submit(payload);
