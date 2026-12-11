@@ -163,13 +163,13 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                   child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                     Text(widget.customer, textAlign: TextAlign.center, maxLines: 1,
                       overflow: TextOverflow.ellipsis, style: const TextStyle(color: muted, fontSize: 12)),
-                    Text('AMOUNT DUE · $primary', textAlign: TextAlign.right,
+                    Text('AMOUNT DUE · $primary', textAlign: TextAlign.center,
                       style: const TextStyle(color: muted, fontSize: 11, letterSpacing: 1, fontWeight: FontWeight.w600)),
-                    SizedBox(height: 54, child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerRight,
+                    SizedBox(height: 54, child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.center,
                       child: Text(_money(displayAmount(widget.total, primary), primary),
                         style: const TextStyle(fontSize: 46, color: green, fontWeight: FontWeight.w700)))),
                     if (other != null)
-                      Text(_money(totalSecondary, other), textAlign: TextAlign.right,
+                      Text(_money(totalSecondary, other), textAlign: TextAlign.center,
                         style: const TextStyle(fontSize: 18, color: muted, fontWeight: FontWeight.w500)),
                     const SizedBox(height: 12),
                     const Text('Payment method', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
