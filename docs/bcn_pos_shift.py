@@ -1,8 +1,8 @@
 # Server Script: API / bcn_pos_shift / Allow Guest = No
-# POST only. Uses standard ERPNext v16 opening and closing documents.
+# Call using POST. Uses standard ERPNext v16 opening and closing documents.
 user = frappe.session.user
-if user == "Guest" or frappe.request.method != "POST":
-    frappe.throw("Authenticated POST required")
+if user == "Guest":
+    frappe.throw("Authentication required")
 
 action = frappe.form_dict.get("action")
 profile = frappe.get_doc("POS Profile", frappe.form_dict.get("pos_profile"))
