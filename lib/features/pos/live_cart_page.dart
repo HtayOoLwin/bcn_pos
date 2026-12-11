@@ -204,7 +204,13 @@ class _LiveCartPageState extends State<LiveCartPage> {
   String? _previewError;
   bool _previewLoading = false;
 
-  void _schedulePreview() {
+  void _refreshTotals() {
+    _schedulePreview(immediate: true);
+    _loadExchange();
+    _restoreScanFocus();
+  }
+
+  void _schedulePreview({bool immediate = false}) {
     _previewTimer?.cancel();
     final revision = ++_previewRevision;
     if (!mounted) return;
@@ -214,6 +220,10 @@ class _LiveCartPageState extends State<LiveCartPage> {
       _previewLoading = _cart.isNotEmpty;
     });
     if (_cart.isEmpty) return;
+    if (immediate) {
+      _loadPreview(revision);
+      return;
+    }
     _previewTimer = Timer(const Duration(milliseconds: 500), () {
       _loadPreview(revision);
     });
@@ -496,7 +506,16 @@ class _LiveCartPageState extends State<LiveCartPage> {
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          const Text('PAYMENT SUMMARY', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                          Row(children: [
+                            const Expanded(child: Text('PAYMENT SUMMARY', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold))),
+                            IconButton(
+                              tooltip: 'Refresh totals and exchange rate',
+                              onPressed: _busy || _previewLoading || _exchangeLoading ? null : _refreshTotals,
+                              icon: const Icon(Icons.refresh, color: green),
+                              constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                              padding: const EdgeInsets.all(6),
+                            ),
+                          ]),
                           const SizedBox(height: 6),
                           Padding(
                             padding: const EdgeInsets.symmetric(vertical: 4),
