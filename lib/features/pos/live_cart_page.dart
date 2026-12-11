@@ -221,6 +221,14 @@ class _LiveCartPageState extends State<LiveCartPage> {
   ({Decimal subtotal, Decimal discount, Decimal tax, Decimal total})? _preview;
   String? _previewError;
   bool _previewLoading = false;
+  Decimal? _lastDiscount, _lastTax;
+
+  Decimal? get _displayDiscount => _cart.isEmpty ? Decimal.zero :
+      (_preview?.discount ?? (_previewLoading ? (_lastDiscount ?? Decimal.zero) : null));
+  Decimal? get _displayTax => _cart.isEmpty ? Decimal.zero :
+      (_preview?.tax ?? (_previewLoading ? (_lastTax ?? Decimal.zero) : null));
+  Decimal get _displayTotal => _preview?.total ??
+      (_total - (_displayDiscount ?? Decimal.zero) + (_displayTax ?? Decimal.zero));
 
   void _refreshTotals() {
     _schedulePreview(immediate: true);
@@ -237,6 +245,10 @@ class _LiveCartPageState extends State<LiveCartPage> {
       // Cart changes and failed previews must still invalidate old totals.
       if (!silent || _cart.isEmpty) {
         _preview = null;
+      }
+      if (_cart.isEmpty) {
+        _lastDiscount = null;
+        _lastTax = null;
       }
       _previewError = null;
       _previewLoading = _cart.isNotEmpty;
@@ -257,6 +269,8 @@ class _LiveCartPageState extends State<LiveCartPage> {
     if (customerCode.isEmpty) {
       setState(() {
         _preview = null;
+        _lastDiscount = null;
+        _lastTax = null;
         _previewLoading = false;
         _previewError = 'Select a customer (F6) before calculating totals';
       });
@@ -288,12 +302,16 @@ class _LiveCartPageState extends State<LiveCartPage> {
       final total = amount('grand_total');
       setState(() {
         _preview = (subtotal: subtotal, discount: discount, tax: tax, total: total);
+        _lastDiscount = discount;
+        _lastTax = tax;
         _previewLoading = false;
       });
     } catch (error) {
       if (!mounted || revision != _previewRevision) return;
       setState(() {
         _preview = null;
+        _lastDiscount = null;
+        _lastTax = null;
         _previewLoading = false;
         _previewError = 'Totals unavailable · check ERPNext preview API';
       });
@@ -594,7 +612,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
                               Expanded(child: Align(alignment: Alignment.centerRight, child: _dualAmount(_preview?.subtotal ?? _total, bold: true))),
                             ]),
                           ),
-                          for (final entry in [('Discount', _preview?.discount), ('Additional Tax', _preview?.tax)])
+                          for (final entry in [('Discount', _displayDiscount), ('Additional Tax', _displayTax)])
                             Padding(
                               padding: const EdgeInsets.symmetric(vertical: 4),
                               child: Row(children: [
@@ -606,7 +624,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
                             ),
                           const Divider(height: 16),
                           Text('ESTIMATED TOTAL · $_primaryCurrency', style: const TextStyle(color: muted)),
-                          Align(alignment: Alignment.centerRight, child: _dualAmount(_preview?.total ?? _total, large: true)),
+                          Align(alignment: Alignment.centerRight, child: _dualAmount(_displayTotal, large: true)),
                           if (_previewError != null) Text(_previewError!, style: const TextStyle(color: red, fontSize: 12)),
                           if (_exchange != null)
                             Text('1 USD = ${_money(_exchange!.usdToKhr, "KHR")}',
