@@ -1,5 +1,5 @@
 # Server Script: API / bcn_pos_complete_payment / Allow Guest = No
-# POST only from the app. Pilot: cash tender, same invoice/profile/company currency.
+# POST only from the app. Clearing-account pilot for USD/KHR physical cash.
 # Required custom field: POS Invoice.custom_bcn_payment_request_id (Data, Unique, No Copy).
 # Use the same request_id for retries. Never call db.commit() here.
 user = frappe.session.user
@@ -10,7 +10,7 @@ action = frappe.form_dict.get("action")
 request_id = frappe.form_dict.get("request_id")
 if not isinstance(request_id, str) or len(request_id) != 36 or not request_id.replace("-", "").isalnum():
     frappe.throw("Invalid payment request ID")
-if action not in ("complete", "status"):
+if action not in ("quote", "complete", "status"):
     frappe.throw("Invalid payment action")
 
 profile = frappe.get_doc("POS Profile", frappe.form_dict.get("pos_profile"))
@@ -54,30 +54,33 @@ else:
         frappe.throw("This payment API requires POS Invoice mode in POS Settings")
 
     company_currency = frappe.db.get_value("Company", profile.company, "default_currency")
-    if not profile.currency or profile.currency != company_currency or profile.currency not in ("USD", "KHR"):
-        frappe.throw("Pilot payment requires the POS Profile and Company currencies to match (USD or KHR)")
+    if profile.currency != "USD" or company_currency != "USD":
+        frappe.throw("Clearing pilot requires USD company and POS Profile currency")
+
+    # Fail closed unless deployment prerequisites are installed.
+    for guard in ("BCN POS Clearing Invoice Submit Guard", "BCN POS Clearing Invoice Cancel Guard", "BCN POS Clearing Journal Cancel Guard", "BCN POS Clearing Closing Guard"):
+        if not frappe.db.exists("Server Script", {"name": guard, "disabled": 0}):
+            frappe.throw("Install enabled Server Script: " + guard)
+    for fieldname in ("custom_bcn_tender_details", "custom_bcn_change_currency", "custom_bcn_change_amount", "custom_bcn_payment_exchange_rate"):
+        if not frappe.get_meta("POS Invoice").get_field(fieldname):
+            frappe.throw("Missing POS Invoice field: " + fieldname)
+    if not opening.get("custom_bcn_cash_snapshot"):
+        frappe.throw("Close the old shift and open a new multi-currency shift first")
+    opening_data = json.loads(opening.custom_bcn_cash_snapshot)
+    rate = frappe.utils.flt(opening_data.get("usd_to_khr"))
+    current_rate = frappe.utils.flt(frappe.call("erpnext.setup.utils.get_exchange_rate",
+        from_currency="USD", to_currency="KHR", transaction_date=frappe.utils.today(), args="for_selling"))
+    if opening_data.get("version") != 1 or not (rate > 0) or rate != current_rate:
+        frappe.throw("Exchange rate changed or opening snapshot invalid. Close and reopen shift.")
+    clearing_mode = "BCN POS Clearing"
 
     customer = frappe.get_doc("Customer", frappe.form_dict.get("customer"))
     customer.check_permission("read")
-    if customer.get("default_currency") and customer.default_currency != profile.currency:
-        frappe.throw("Customer invoice currency differs from POS Profile. Multi-currency posting and closing must be configured first")
-
     items = frappe.form_dict.get("items") or "[]"
-    tenders = frappe.form_dict.get("tenders") or "{}"
     if isinstance(items, str):
         items = json.loads(items)
-    if isinstance(tenders, str):
-        tenders = json.loads(tenders)
     if not isinstance(items, list) or not items or len(items) > 500:
         frappe.throw("Invalid cart items")
-    if not isinstance(tenders, dict) or not tenders:
-        frappe.throw("Enter a payment amount")
-
-    precision = 0 if profile.currency == "KHR" else 2
-    expected_total = frappe.utils.flt(frappe.form_dict.get("expected_total"))
-    if not (0 < expected_total <= 1000000000000):
-        frappe.throw("Invalid confirmed total")
-
     invoice = frappe.get_doc({
         "doctype": "POS Invoice",
         "is_pos": 1,
@@ -118,65 +121,160 @@ else:
 
     invoice.set_missing_values()
     invoice.calculate_taxes_and_totals()
-    if invoice.currency != profile.currency:
-        frappe.throw("Invoice currency changed. Multi-currency posting is not enabled")
+    currency = invoice.currency
+    if currency not in ("USD", "KHR"):
+        frappe.throw("Only USD/KHR invoice currencies are supported")
+    precision = 0 if currency == "KHR" else 2
+    actual_total = frappe.utils.flt(invoice.rounded_total or invoice.grand_total)
+    total = frappe.utils.flt(actual_total, precision)
+    if not (0 < total <= 1000000000000) or total != actual_total:
+        frappe.throw("Invoice payable amount has unsupported currency precision")
+    conversion = frappe.utils.flt(invoice.conversion_rate)
+    if not (conversion > 0) or (currency == "USD" and conversion != 1) or (currency == "KHR" and abs(conversion * rate - 1) > 0.00001):
+        frappe.throw("Invoice conversion rate differs from the shift rate")
+    base_total = frappe.utils.flt(invoice.base_rounded_total or invoice.base_grand_total, 2)
+    if base_total != frappe.utils.flt(total * conversion, 2) or base_total != frappe.utils.flt(total if currency == "USD" else total / rate, 2):
+        frappe.throw("Invoice base total differs from cash exchange calculation")
 
-    total = frappe.utils.flt(invoice.rounded_total or invoice.grand_total, precision)
-    if not (total > 0) or total != frappe.utils.flt(expected_total, precision):
-        frappe.throw("Payable amount changed or rounding differs. Refresh totals before payment")
-
-    configured = []
-    for row in profile.payments:
-        configured.append(row.mode_of_payment)
-    total_received = 0
-    used_modes = []
+    # Native clearing mode belongs to the standard invoice; physical cash is a JE.
+    accounts = {}
     for payment in invoice.payments:
         mode = payment.mode_of_payment
         payment.amount = 0
-        if mode in tenders:
-            raw = tenders[mode]
-            if not isinstance(raw, (int, float)) or isinstance(raw, bool):
-                frappe.throw("Invalid tender amount")
-            amount = frappe.utils.flt(raw, precision)
-            if not (0 < amount <= 1000000000000) or raw != amount:
-                frappe.throw("Invalid tender amount or precision")
-            if mode not in configured or mode in used_modes:
-                frappe.throw("Invalid or duplicate payment method")
-            if mode != "Cash " + profile.currency or payment.type != "Cash":
-                frappe.throw("Pilot supports same-currency cash only. Multi-currency and non-cash posting require account mapping")
-            account = frappe.db.get_value("Account", payment.account, ["company", "account_currency", "is_group", "disabled"], as_dict=True)
-            if not account or account.company != profile.company or account.account_currency != profile.currency or account.is_group or account.disabled:
-                frappe.throw("Cash account currency or configuration is invalid")
-            payment.amount = amount
-            total_received = total_received + amount
-            used_modes.append(mode)
-    if set(used_modes) != set(tenders.keys()) or not used_modes:
-        frappe.throw("Unknown payment method")
+        if mode in ("Cash USD", "Cash KHR", clearing_mode):
+            account = frappe.db.get_value("Account", payment.account, ["company", "account_currency", "root_type", "account_type", "is_group", "disabled"], as_dict=True)
+            expected_currency = "USD" if mode == clearing_mode else mode[-3:]
+            if not account or account.company != profile.company or account.root_type != "Asset" or account.account_currency != expected_currency or account.is_group or account.disabled:
+                frappe.throw("Invalid account for " + mode)
+            if mode == clearing_mode and (payment.type != "General" or account.account_type not in ("", None, "Current Asset")):
+                frappe.throw("Clearing requires General mode and a non-party USD asset account")
+            if mode != clearing_mode and (payment.type != "Cash" or account.account_type != "Cash"):
+                frappe.throw("Cash mode must use a Cash account: " + mode)
+            accounts[mode] = payment.account
+    if set(accounts.keys()) != set(("Cash USD", "Cash KHR", clearing_mode)) or len(set(accounts.values())) != 3:
+        frappe.throw("Configure distinct Cash USD, Cash KHR and BCN POS Clearing accounts")
+    if opening_data.get("accounts") != accounts:
+        frappe.throw("Payment accounts changed during shift. Close and reopen shift.")
 
-    total_received = frappe.utils.flt(total_received, precision)
-    if total_received < total:
-        frappe.throw("Insufficient payment")
-    expected_change = frappe.utils.flt(total_received - total, precision)
-    if expected_change:
-        if len(used_modes) != 1 or not invoice.account_for_change_amount:
-            frappe.throw("Configure an account for change or pay the exact amount")
+    if action == "quote":
+        frappe.response["message"] = {"status": "Ready", "request_id": request_id, "currency": currency,
+            "payable": total, "base_payable": base_total, "usd_to_khr": rate,
+            "modes": ["Cash USD", "Cash KHR"]}
+    else:
+        expected_total = frappe.utils.flt(frappe.form_dict.get("expected_total"))
+        if expected_total != total or frappe.form_dict.get("expected_currency") != currency or frappe.utils.flt(frappe.form_dict.get("expected_rate")) != rate:
+            frappe.throw("Invoice amount, currency or exchange rate changed. Reopen Payment.")
+        tenders = frappe.form_dict.get("tenders") or "{}"
+        if isinstance(tenders, str):
+            tenders = json.loads(tenders)
+        if not isinstance(tenders, dict) or not tenders or not set(tenders.keys()).issubset(set(("Cash USD", "Cash KHR"))):
+            frappe.throw("Choose a supported cash payment method")
+        cash = {"USD": 0, "KHR": 0}
+        for mode in tenders:
+            native = tenders[mode]
+            digits = 0 if mode == "Cash KHR" else 2
+            if not isinstance(native, (int, float)) or isinstance(native, bool) or not (0 < native <= 1000000000000) or native != frappe.utils.flt(native, digits):
+                frappe.throw("Invalid native tender amount")
+            cash[mode[-3:]] = native
+        received = cash["USD"] + cash["KHR"] / rate if currency == "USD" else cash["USD"] * rate + cash["KHR"]
+        # Allow floating-point noise only, not an actual short payment.
+        if received + 0.00000001 < total:
+            frappe.throw("Insufficient payment")
+        change_currency = frappe.form_dict.get("change_currency")
+        if change_currency not in ("USD", "KHR"):
+            frappe.throw("Choose USD or KHR change currency")
+        excess = max(0, received - total)
+        if currency != change_currency:
+            excess = excess * rate if change_currency == "KHR" else excess / rate
+        change = frappe.utils.flt(excess, 0 if change_currency == "KHR" else 2)
+        if change != frappe.utils.flt(frappe.form_dict.get("change_amount")):
+            frappe.throw("Change calculation differs. Reopen Payment.")
+        net = {"USD": cash["USD"] - (change if change_currency == "USD" else 0),
+            "KHR": cash["KHR"] - (change if change_currency == "KHR" else 0)}
+        if frappe.utils.flt(frappe.utils.flt(net["USD"], 2) + frappe.utils.flt(net["KHR"] / rate, 2), 2) != base_total:
+            frappe.throw("Change rounding does not balance in USD. Use exact payment or another change currency.")
+
+        # Standard consolidation groups by customer, not exchange rate. Reject
+        # a different rate/currency for the same customer's unconsolidated sales.
+        prior_filters = {"owner": user, "pos_profile": profile.name, "docstatus": 1,
+            "consolidated_invoice": ["is", "not set"], "customer": customer.name}
+        for old in frappe.get_list("POS Invoice", filters=prior_filters,
+                fields=["name", "currency", "conversion_rate", "base_paid_amount", "paid_amount", "custom_bcn_tender_details"], limit_page_length=0):
+            if old.currency != currency or frappe.utils.flt(old.conversion_rate) != conversion or not old.custom_bcn_tender_details:
+                frappe.throw("Close/reconcile existing customer POS invoices before changing currency or rate")
+            old_details = json.loads(old.custom_bcn_tender_details)
+            if old_details.get("strategy") != "bcn_clearing_v1" or old_details.get("accounts") != accounts:
+                frappe.throw("Earlier invoice uses another clearing configuration")
+        # Check native cash availability when paying change in another currency.
+        if net["USD"] < 0 or net["KHR"] < 0:
+            available = dict(opening_data.get("native", {}))
+            for old in frappe.get_list("POS Invoice", filters={"owner": user, "pos_profile": profile.name,
+                    "docstatus": 1, "consolidated_invoice": ["is", "not set"]},
+                    fields=["custom_bcn_tender_details"], limit_page_length=0):
+                if not old.custom_bcn_tender_details:
+                    frappe.throw("Cannot verify available native cash; legacy invoice in shift")
+                old_details = json.loads(old.custom_bcn_tender_details)
+                if old_details.get("opening_entry") != opening.name:
+                    frappe.throw("Cannot verify native cash from another shift")
+                for unit in ("USD", "KHR"):
+                    mode = "Cash " + unit
+                    available[mode] = frappe.utils.flt(available.get(mode)) + frappe.utils.flt(old_details["net"][unit])
+            for unit in ("USD", "KHR"):
+                if frappe.utils.flt(available.get("Cash " + unit) + net[unit], 0 if unit == "KHR" else 2) < 0:
+                    frappe.throw("Not enough " + unit + " cash in drawer for change")
+
+        # Pay the standard invoice in its own currency through a USD clearing
+        # account. Actual gross tender and change remain in native amounts.
         for payment in invoice.payments:
-            if payment.mode_of_payment in used_modes and payment.account != invoice.account_for_change_amount:
-                frappe.throw("The change account must match the cash payment account in this pilot")
+            payment.amount = total if payment.mode_of_payment == clearing_mode else 0
+        details = {"strategy": "bcn_clearing_v1", "request_id": request_id,
+            "opening_entry": opening.name, "accounts": accounts, "usd_to_khr": rate,
+            "invoice_currency": currency, "invoice_payable": total, "base_payable": base_total,
+            "received": cash, "change_currency": change_currency, "change_amount": change, "net": net}
+        invoice.custom_bcn_tender_details = json.dumps(details)
+        invoice.custom_bcn_change_currency = change_currency
+        invoice.custom_bcn_change_amount = change
+        invoice.custom_bcn_payment_exchange_rate = rate
+        invoice.insert()
+        if invoice.currency != currency or frappe.utils.flt(invoice.conversion_rate) != conversion or frappe.utils.flt(invoice.rounded_total or invoice.grand_total) != total or frappe.utils.flt(invoice.paid_amount, precision) != total or frappe.utils.flt(invoice.base_paid_amount, 2) != base_total or invoice.change_amount:
+            frappe.throw("Invoice changed during validation")
 
-    # Standard validation/permissions remain enabled. The unique field protects retries.
-    invoice.insert()
-    if invoice.currency != profile.currency or frappe.utils.flt(invoice.rounded_total or invoice.grand_total, precision) != total or frappe.utils.flt(invoice.paid_amount, precision) != total_received or frappe.utils.flt(invoice.change_amount, precision) != expected_change:
-        frappe.throw("Invoice totals changed during validation")
-    invoice.submit()
-    if invoice.docstatus != 1 or invoice.currency != profile.currency or frappe.utils.flt(invoice.rounded_total or invoice.grand_total, precision) != total or frappe.utils.flt(invoice.paid_amount, precision) != total_received or frappe.utils.flt(invoice.change_amount, precision) != expected_change or frappe.utils.flt(invoice.outstanding_amount, precision) != 0:
-        frappe.throw("Invoice payment validation failed")
-
-    frappe.response["message"] = {
-        "status": "Submitted",
-        "name": invoice.name,
-        "currency": invoice.currency,
-        "grand_total": invoice.grand_total,
-        "print_format": profile.get("print_format") or "Standard",
-        "request_id": request_id
-    }
+        journal = frappe.get_doc({"doctype": "Journal Entry", "voucher_type": "Journal Entry",
+            "company": profile.company, "posting_date": invoice.posting_date, "multi_currency": 1,
+            "custom_remark": 1, "user_remark": "BCN POS Clearing: " + invoice.name + " / " + request_id})
+        journal.check_permission("create")
+        journal.check_permission("submit")
+        for unit in ("USD", "KHR"):
+            value = frappe.utils.flt(net[unit], 0 if unit == "KHR" else 2)
+            if value:
+                journal.append("accounts", {"account": accounts["Cash " + unit], "account_currency": unit,
+                    "exchange_rate": 1 if unit == "USD" else 1 / rate,
+                    "debit_in_account_currency": max(value, 0), "credit_in_account_currency": max(-value, 0),
+                    "cost_center": invoice.cost_center, "project": invoice.project})
+        journal.append("accounts", {"account": accounts[clearing_mode], "account_currency": "USD",
+            "exchange_rate": 1, "credit_in_account_currency": base_total,
+            "cost_center": invoice.cost_center, "project": invoice.project})
+        journal.insert()
+        journal.validate_total_debit_and_credit()
+        # Verify native values and exact base-currency amounts after validation.
+        for line in journal.accounts:
+            if line.account == accounts[clearing_mode]:
+                if line.credit_in_account_currency != base_total or line.credit != base_total or line.debit:
+                    frappe.throw("Clearing journal credit mismatch")
+            else:
+                unit = line.account_currency
+                if unit not in net or line.account != accounts["Cash " + unit] or frappe.utils.flt(line.debit_in_account_currency - line.credit_in_account_currency, 0 if unit == "KHR" else 2) != frappe.utils.flt(net[unit], 0 if unit == "KHR" else 2):
+                    frappe.throw("Journal native amount changed")
+                if frappe.utils.flt(line.debit - line.credit, 2) != frappe.utils.flt(net[unit] if unit == "USD" else net[unit] / rate, 2):
+                    frappe.throw("Journal company currency amount changed")
+        journal.submit()
+        details["journal_entry"] = journal.name
+        invoice.custom_bcn_tender_details = json.dumps(details)
+        invoice.save()
+        invoice.submit()
+        if invoice.docstatus != 1 or journal.docstatus != 1 or invoice.currency != currency or frappe.utils.flt(invoice.rounded_total or invoice.grand_total) != total or frappe.utils.flt(invoice.paid_amount, precision) != total or frappe.utils.flt(invoice.base_paid_amount, 2) != base_total or invoice.change_amount or invoice.outstanding_amount:
+            frappe.throw("Clearing payment validation failed")
+        frappe.response["message"] = {"status": "Submitted", "name": invoice.name,
+            "currency": currency, "grand_total": invoice.grand_total,
+            "journal_entry": journal.name, "print_format": profile.get("print_format") or "Standard",
+            "request_id": request_id}
