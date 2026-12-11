@@ -249,7 +249,18 @@ class _LiveCartPageState extends State<LiveCartPage> {
     });
   }
 
+  void _restoreScanFocus() {
+    if (!mounted || _busy) return;
+    _focus.requestFocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_busy && ModalRoute.of(context)?.isCurrent == true) {
+        _focus.requestFocus();
+      }
+    });
+  }
+
   void _quantity(int index, int qty) {
+    if (_busy || index < 0 || index >= _cart.length) return;
     setState(() {
       final row = _cart[index];
       if (qty <= 0) {
@@ -261,6 +272,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
         _selected = index;
       }
     });
+    _restoreScanFocus();
   }
 
   Future<void> _exit() async {
@@ -289,6 +301,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
     if (mounted && value != null && index < _cart.length) {
       _quantity(index, value);
     }
+    _restoreScanFocus();
   }
 
   Widget _cell(Widget child, int flex, {Alignment align = Alignment.centerLeft}) =>
