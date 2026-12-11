@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 import '../auth/auth_session.dart';
 import 'pos_bootstrap.dart';
+import 'local_catalog.dart';
 
 class LiveItem {
   const LiveItem({
@@ -31,6 +32,7 @@ class LiveCatalog {
   LiveCatalog(this.session, this.setup);
   final AuthSession session;
   final PosBootstrap setup;
+  late final LocalCatalog local = LocalCatalog(session, setup);
   static const pageSize = 15;
   static const _cacheLifetime = Duration(seconds: 60);
   final _exactCache = <String, ({LiveItem item, DateTime expires})>{};
@@ -83,6 +85,13 @@ class LiveCatalog {
   }
 
   Future<List<LiveItem>> search(String term, {int offset = 0}) async {
+    if (offset == 0 && term.trim().isNotEmpty) {
+      final rows = local.lookup(scanTerm(term));
+      if (rows.length == 1) {
+        final item = LiveItem.fromMap(rows.single);
+        if (item.rate != null && item.currency == setup.currency) return [item];
+      }
+    }
     final response = await session.client.get<Map<String, dynamic>>(
       'api/method/erpnext.selling.page.point_of_sale.point_of_sale.get_items',
       queryParameters: {
@@ -103,6 +112,9 @@ class LiveCatalog {
     return rows.whereType<Map>().map(LiveItem.fromMap)
         .where((item) => item.code.isNotEmpty).toList();
   }
+
+  List<LiveItem> suggestions(String term) => local.lookup(scanTerm(term), prefix: true)
+      .map(LiveItem.fromMap).where((item) => item.rate != null && item.currency == setup.currency).toList();
 
   static String describe(Object error) {
     if (error is DioException) {
