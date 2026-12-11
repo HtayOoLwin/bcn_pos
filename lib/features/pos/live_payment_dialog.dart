@@ -36,6 +36,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
     ),
   );
   final _amountFocus = FocusNode();
+  late String _changeCurrency = widget.displayCurrency;
 
   void _selectMode(String mode) {
     setState(() => _selectedMode = mode);
@@ -118,7 +119,11 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
 
     final selectedInput = _inputs[_selectedMode]!;
     final statusAmount = short ? remaining : change;
-    final canComplete = !invalid && !short && payable > Decimal.zero;
+    final statusCurrency = short ? primary : _changeCurrency;
+    final statusOther = statusCurrency == 'USD' ? 'KHR' : 'USD';
+    final rawChange = displayAmount(change, _changeCurrency);
+    final nativeChange = rawChange == null ? null : Decimal.parse(double.parse(rawChange.toString()).toStringAsFixed(_changeCurrency == 'KHR' ? 0 : 2));
+    final canComplete = !invalid && !short && payable > Decimal.zero && nativeChange != null;
 
     Widget summaryLine(String label, Decimal? amount) => Row(
       children: [
@@ -248,6 +253,16 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                     summaryLine('Total received', received),
                     const SizedBox(height: 3),
                     summaryLine('Balance', remaining),
+                    if (change != null && change > Decimal.zero)
+                      Row(children: [
+                        const Expanded(child: Text('Change currency', style: TextStyle(fontSize: 12))),
+                        for (final unit in ['USD', 'KHR'])
+                          Padding(padding: const EdgeInsets.only(left: 4), child: ChoiceChip(
+                            label: Text(unit), selected: _changeCurrency == unit,
+                            visualDensity: VisualDensity.compact,
+                            onSelected: (_) => setState(() => _changeCurrency = unit),
+                          )),
+                      ]),
                     const SizedBox(height: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
@@ -259,10 +274,10 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                         Expanded(child: Text(invalid ? 'Check payment amounts' : short ? 'Balance' : 'Change',
                           style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: statusColor))),
                         Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                          Text(_money(displayAmount(statusAmount, primary), primary), textAlign: TextAlign.right,
+                          Text(_money(short ? displayAmount(statusAmount, statusCurrency) : nativeChange, statusCurrency), textAlign: TextAlign.right,
                             style: TextStyle(fontSize: 23, fontWeight: FontWeight.bold, color: statusColor)),
                           if (other != null)
-                            Text(_money(displayAmount(statusAmount, other), other), textAlign: TextAlign.right,
+                            Text(_money(short ? displayAmount(statusAmount, statusOther) : (nativeChange == null ? null : _convert(nativeChange, statusCurrency, statusOther)), statusOther), textAlign: TextAlign.right,
                               style: TextStyle(fontSize: 12, color: statusColor)),
                         ]),
                       ]),
@@ -280,19 +295,11 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                             amounts[mode] = double.parse(amount.toString());
                           }
                         }
-                        if (widget.displayCurrency != widget.currency ||
-                            amounts.keys.any((mode) => mode != 'Cash ${widget.currency}')) {
-                          showDialog<void>(
-                            context: context,
-                            builder: (ctx) => AlertDialog(
-                              title: const Text('Payment configuration required'),
-                              content: const Text('This first posting version supports cash in the POS Profile and Company currency only. Multi-currency invoice posting, split currencies and non-cash account mapping must be configured before completing this sale.'),
-                              actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
-                            ),
-                          );
-                          return;
-                        }
-                        Navigator.pop(context, amounts);
+                        Navigator.pop(context, <String, dynamic>{
+                          'tenders': amounts,
+                          'change_currency': _changeCurrency,
+                          'change_amount': double.parse(nativeChange.toString()),
+                        });
                       } : null,
                       child: const Text('Complete payment and print', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
                     )),
