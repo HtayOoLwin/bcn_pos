@@ -40,8 +40,10 @@ if action == "open":
         "period_start_date": frappe.utils.now_datetime()
     })
     for mode in modes:
+        if not isinstance(amounts.get(mode), (int, float)) or isinstance(amounts.get(mode), bool):
+            frappe.throw("Invalid opening amount")
         value = frappe.utils.flt(amounts.get(mode))
-        if value < 0 or value > 1000000000000 or amounts.get(mode) is None:
+        if not (0 <= value <= 1000000000000) or amounts.get(mode) is None:
             frappe.throw("Invalid opening amount")
         opening.append("balance_details", {"mode_of_payment": mode, "opening_amount": value})
     opening.insert()
@@ -102,7 +104,7 @@ elif action in ("summary", "close", "status"):
             mode = row.get("mode_of_payment")
             if mode not in balances:
                 balances[mode] = {"opening_amount": 0, "expected_amount": 0}
-            balances[mode]["expected_amount"] += frappe.utils.flt(row.get("amount"))
+            balances[mode]["expected_amount"] = balances[mode]["expected_amount"] + frappe.utils.flt(row.get("amount"))
         # Include currently configured methods even if unused.
         for row in profile.payments:
             if row.mode_of_payment not in balances:
@@ -128,10 +130,10 @@ elif action in ("summary", "close", "status"):
                 "is_return": row.get("is_return"),
                 "return_against": row.get("return_against")
             })
-            closing.grand_total += frappe.utils.flt(row.get("grand_total"))
-            closing.net_total += frappe.utils.flt(row.get("net_total"))
-            closing.total_quantity += frappe.utils.flt(row.get("total_qty"))
-            closing.total_taxes_and_charges += frappe.utils.flt(row.get("total_taxes_and_charges"))
+            closing.grand_total = closing.grand_total + frappe.utils.flt(row.get("grand_total"))
+            closing.net_total = closing.net_total + frappe.utils.flt(row.get("net_total"))
+            closing.total_quantity = closing.total_quantity + frappe.utils.flt(row.get("total_qty"))
+            closing.total_taxes_and_charges = closing.total_taxes_and_charges + frappe.utils.flt(row.get("total_taxes_and_charges"))
             refs.append(doctype + ":" + row.get("name"))
         for row in data.get("taxes"):
             closing.append("taxes", {"account_head": row.get("account_head"), "amount": row.get("tax_amount")})
@@ -162,8 +164,10 @@ elif action in ("summary", "close", "status"):
                 frappe.throw("Enter closing amounts for every payment method")
             for row in rows:
                 mode = row["mode_of_payment"]
+                if not isinstance(amounts.get(mode), (int, float)) or isinstance(amounts.get(mode), bool):
+                    frappe.throw("Invalid closing amount")
                 value = frappe.utils.flt(amounts.get(mode))
-                if value < 0 or value > 1000000000000 or amounts.get(mode) is None:
+                if not (0 <= value <= 1000000000000) or amounts.get(mode) is None:
                     frappe.throw("Invalid closing amount")
                 closing.append("payment_reconciliation", {
                     "mode_of_payment": mode,
