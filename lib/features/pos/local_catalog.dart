@@ -168,7 +168,7 @@ class LocalCatalog {
 
   void close() {
     _closed = true;
-    _db?.dispose();
+    _db?.close();
     _db = null;
   }
 }
