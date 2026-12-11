@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:decimal/decimal.dart';
@@ -264,7 +265,19 @@ class _LiveCartPageState extends State<LiveCartPage> {
         _previewLoading = false;
         _previewError = 'Totals unavailable · check ERPNext preview API';
       });
-      debugPrint('POS totals preview: $error');
+      if (error is DioException) {
+        final body = error.response?.data;
+        final type = body is Map ? body['exc_type'] : null;
+        final status = error.response?.statusCode;
+        final uri = error.requestOptions.uri;
+        debugPrint('POS totals preview: HTTP $status ${uri.scheme}://${uri.host}${uri.path}');
+        debugPrint('POS totals preview response: $body');
+        if (mounted && revision == _previewRevision) {
+          setState(() => _previewError = 'Totals unavailable · HTTP ${status ?? "network"}${type == null ? "" : " ($type)"}');
+        }
+      } else {
+        debugPrint('POS totals preview: $error');
+      }
     }
   }
 
