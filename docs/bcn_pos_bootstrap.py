@@ -17,11 +17,18 @@ for row in profiles:
     profile.check_permission("read")
     for assigned in profile.applicable_for_users:
         if assigned.user == user:
+            occupied = bool(frappe.db.exists("POS Opening Entry", {
+                "pos_profile": profile.name,
+                "docstatus": 1,
+                "status": "Open",
+                "user": ["!=", user]
+            }))
             options.append({
                 "name": profile.name,
                 "company": profile.company,
                 "warehouse": profile.warehouse,
-                "default": 1 if assigned.default else 0
+                "default": 1 if assigned.default else 0,
+                "occupied": occupied
             })
             break
 
@@ -62,8 +69,13 @@ elif requested:
     if not selected:
         frappe.throw("POS Profile is not assigned to this user")
 
-elif len(options) == 1:
+elif len(options) == 1 and not options[0]["occupied"]:
     selected = options[0]["name"]
+
+if selected:
+    for option in options:
+        if option["name"] == selected and option["occupied"]:
+            frappe.throw("This POS Profile is already open by another cashier. Refresh profile status.")
 
 if not selected:
     frappe.response["message"] = {
