@@ -34,7 +34,7 @@ class PosBootstrap {
           throw const FormatException('Invalid POS Profile selection response.');
         }
         final options = rows.whereType<Map>().map(PosProfileOption.fromMap).toList();
-        if (options.length < 2 || options.any((item) => item.name.isEmpty || item.company.isEmpty) ||
+        if (options.isEmpty || options.any((item) => item.name.isEmpty || item.company.isEmpty) ||
             options.map((item) => item.name).toSet().length != options.length) {
           throw const FormatException('Invalid assigned POS Profiles.');
         }
@@ -105,6 +105,11 @@ class PosBootstrap {
       if (status == 404) {
         throw const FormatException('Install the bcn_pos_bootstrap API on this ERPNext site.');
       }
+      final body = error.response?.data;
+      if (status == 417 && body is Map &&
+          body['_server_messages'].toString().contains('This POS Profile is already open by another cashier')) {
+        throw const FormatException('This POS Profile is occupied. Refresh profile status.');
+      }
       throw FormatException('POS setup failed (HTTP ${status ?? "network"}). Check the API and POS Profile.');
     }
   }
@@ -116,16 +121,18 @@ class PosProfileOption {
     required this.company,
     required this.warehouse,
     required this.isDefault,
+    this.occupied = false,
   });
 
   final String name, company, warehouse;
-  final bool isDefault;
+  final bool isDefault, occupied;
 
   factory PosProfileOption.fromMap(Map<dynamic, dynamic> data) => PosProfileOption(
     name: data['name']?.toString() ?? '',
     company: data['company']?.toString() ?? '',
     warehouse: data['warehouse']?.toString() ?? '',
     isDefault: data['default'] == 1 || data['default'] == true,
+    occupied: data['occupied'] == true || data['occupied'] == 1,
   );
 }
 
