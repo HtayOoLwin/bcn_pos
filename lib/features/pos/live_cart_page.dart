@@ -137,8 +137,10 @@ class _LiveCartPageState extends State<LiveCartPage> {
   Future<void> _loadDefaultCustomer() async {
     try {
       final customer = await _customerService.getDefault(widget.setup.customer);
-      if (mounted && customer != null && !_busy && _customer.code == widget.setup.customer) {
+      if (mounted && customer != null && customer.code.trim().isNotEmpty &&
+          _customer.code == widget.setup.customer) {
         setState(() => _customer = customer);
+        _schedulePreview();
       }
     } catch (_) {
       // Default customer details may be unavailable; manual selection remains available.
@@ -232,18 +234,27 @@ class _LiveCartPageState extends State<LiveCartPage> {
 
   Future<void> _loadPreview(int revision) async {
     if (!mounted || revision != _previewRevision) return;
+    final customerCode = _customer.code.trim();
+    if (customerCode.isEmpty) {
+      setState(() {
+        _previewLoading = false;
+        _previewError = 'Select a customer (F6) before calculating totals';
+      });
+      return;
+    }
     try {
       final response = await widget.session.client.post<Map<String, dynamic>>(
         'api/method/bcn_pos_preview_totals',
         data: {
           'pos_profile': widget.setup.profile,
-          'customer': _customer.code,
+          'customer': customerCode,
           'items': jsonEncode(_cart.map((row) => {
             'item_code': row.item.code,
             'uom': row.item.uom,
             'qty': row.qty,
           }).toList()),
         },
+        options: Options(contentType: Headers.jsonContentType),
       );
       if (!mounted || revision != _previewRevision) return;
       final data = response.data?['message'];
