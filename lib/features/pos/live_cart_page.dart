@@ -31,6 +31,34 @@ class _LiveCartPageState extends State<LiveCartPage> {
       widget.setup.customer.isEmpty ? 'Customer not configured' : widget.setup.customer,
       '', widget.setup.currency, '', '');
 
+  bool _syncing = false;
+  String _syncLabel = 'Preparing local catalog';
+  List<LiveItem> _suggestions = [];
+
+  Future<void> _syncCatalog({bool force = false}) async {
+    if (_syncing) return;
+    setState(() {
+      _syncing = true;
+      _syncLabel = 'Preparing local catalog';
+    });
+    try {
+      await _catalog.local.sync((count) {
+        if (mounted) setState(() => _syncLabel = 'Syncing $count items');
+      }, force: force);
+      if (mounted) setState(() => _syncLabel = _catalog.local.ready ? 'Local catalog ready' : 'Online search');
+    } catch (_) {
+      if (mounted) setState(() => _syncLabel = 'Sync failed · Online search available');
+    } finally {
+      if (mounted) setState(() => _syncing = false);
+    }
+  }
+
+  void _updateSuggestions() {
+    if (!mounted || _busy) return;
+    final term = _query.text.trim();
+    setState(() => _suggestions = term.length < 2 ? [] : _catalog.suggestions(term));
+  }
+
   LiveExchange? _exchange;
   bool _exchangeLoading = false;
   String? _exchangeError;
@@ -99,6 +127,8 @@ class _LiveCartPageState extends State<LiveCartPage> {
     super.initState();
     _loadDefaultCustomer();
     _loadExchange();
+    _query.addListener(_updateSuggestions);
+    _syncCatalog();
   }
 
   Future<void> _loadDefaultCustomer() async {
@@ -144,6 +174,8 @@ class _LiveCartPageState extends State<LiveCartPage> {
 
   @override
   void dispose() {
+    _query.removeListener(_updateSuggestions);
+    _catalog.local.close();
     _query.dispose();
     _focus.dispose();
     _customerQuery.dispose();
@@ -169,6 +201,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
     final term = _query.text.trim();
     if (_searching && term.isEmpty) return;
     _query.clear();
+    if (_suggestions.isNotEmpty) setState(() => _suggestions = []);
     _pendingScans.add(term);
     _focus.requestFocus();
     if (_searching) return;
@@ -481,6 +514,26 @@ class _LiveCartPageState extends State<LiveCartPage> {
                   hint: 'Customer QR / Phone / Code', icon: Icons.person_search,
                   button: 'Find (F6)', onSearch: _busy ? null : _chooseCustomer)),
               ]),
+              Row(children: [
+                if (_syncing) const SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2)),
+                const SizedBox(width: 6),
+                Expanded(child: Text(_syncLabel, style: const TextStyle(color: muted, fontSize: 12))),
+                TextButton(onPressed: _syncing ? null : () => _syncCatalog(force: true), child: const Text('Sync items')),
+              ]),
+              if (!_busy && _suggestions.isNotEmpty)
+                SizedBox(height: 120, child: ListView.builder(
+                  itemCount: _suggestions.length,
+                  itemBuilder: (context, index) {
+                    final item = _suggestions[index];
+                    return ListTile(dense: true, title: Text(item.name), subtitle: Text(item.code),
+                      trailing: Text(_money(item.rate, item.currency)),
+                      onTap: !_canAdd(item) ? null : () {
+                        _query.clear();
+                        _addItem(item);
+                        _restoreScanFocus();
+                      });
+                  },
+                )),
               if (_busy) const LinearProgressIndicator(),
               const SizedBox(height: 10),
               Expanded(child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
