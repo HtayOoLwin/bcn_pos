@@ -161,62 +161,92 @@ class _LiveCartPageState extends State<LiveCartPage> {
     Decimal.zero, (sum, row) => sum + _amount(row.item, row.qty),
   );
 
+  final _pendingScans = <String>[];
+  bool _searching = false;
+
   Future<void> _search() async {
-    if (_busy) return;
+    if (_busy && !_searching) return;
     final term = _query.text.trim();
+    if (_searching && term.isEmpty) return;
+    _query.clear();
+    _pendingScans.add(term);
+    _focus.requestFocus();
+    if (_searching) return;
+
+    setState(() {
+      _searching = true;
+      _busy = true;
+    });
+
+    try {
+      while (mounted && _pendingScans.isNotEmpty) {
+        final next = _pendingScans.removeAt(0);
+        try {
+          await _processSearch(next);
+        } catch (error) {
+          _showSearchError(LiveCatalog.describe(error));
+        }
+      }
+    } finally {
+      _pendingScans.clear();
+      if (mounted) {
+        setState(() {
+          _searching = false;
+          _busy = false;
+        });
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && !_busy) {
+            _focus.requestFocus();
+          }
+        });
+      }
+    }
+  }
+
+  Future<void> _processSearch(String term) async {
     final cached = _catalog.cachedExact(term);
     if (cached != null && _canAdd(cached)) {
       _addItem(cached);
       return;
     }
-    setState(() => _busy = true);
-    try {
-      final rows = await _catalog.search(term);
-      if (!mounted) return;
-      final exact = _catalog.exactMatch(term, rows);
-      LiveItem? item;
-      if (exact != null && _canAdd(exact)) {
-        item = exact;
-        _catalog.rememberExact(term, exact);
-      } else {
-        item = await showDialog<LiveItem>(
-          context: context,
-          builder: (_) => _ItemResults(
-            catalog: _catalog,
-            term: term,
-            initial: rows,
-            canAdd: _canAdd,
-          ),
-        );
-      }
-      if (!mounted) return;
-      if (item != null) {
-        _addItem(item);
-      } else {
-        if (rows.isEmpty) _showSearchError('No items found');
-      }
-    } catch (error) {
-      _showSearchError(LiveCatalog.describe(error));
-    } finally {
-      if (mounted) {
-        setState(() => _busy = false);
-        _focus.requestFocus();
-      }
+    final rows = await _catalog.search(term);
+    if (!mounted) return;
+    final exact = _catalog.exactMatch(term, rows);
+    LiveItem? item;
+    if (exact != null && _canAdd(exact)) {
+      item = exact;
+      _catalog.rememberExact(term, exact);
+    } else if (rows.isEmpty) {
+      _showSearchError('No items found: $term');
+      return;
+    } else {
+      item = await showDialog<LiveItem>(
+        context: context,
+        builder: (_) => _ItemResults(
+          catalog: _catalog,
+          term: term,
+          initial: rows,
+          canAdd: _canAdd,
+        ),
+      );
     }
+    if (!mounted || item == null) return;
+    _addItem(item);
+    _focus.requestFocus();
   }
 
   void _addItem(LiveItem item) {
     setState(() {
       final index = _cart.indexWhere((row) =>
-          row.item.code == item.code && row.item.uom == item.uom &&
-          row.item.rate == item.rate);
+          row.item.code == item.code &&
+          row.item.uom == item.uom &&
+          row.item.rate == item.rate &&
+          row.item.currency == item.currency);
       final qty = index < 0 ? 1 : _cart.removeAt(index).qty + 1;
       _cart.insert(0, (item: item, qty: qty));
       _page = 0;
       _selected = 0;
-      _query.clear();
     });
-    _focus.requestFocus();
   }
 
   void _quantity(int index, int qty) {
@@ -418,7 +448,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
     ];
     return CallbackShortcuts(
       bindings: {
-        const SingleActivator(LogicalKeyboardKey.f2): () { if (!_busy) _search(); },
+        const SingleActivator(LogicalKeyboardKey.f2): () { if (!_busy || _searching) _search(); },
         const SingleActivator(LogicalKeyboardKey.f3): _editQuantity,
         const SingleActivator(LogicalKeyboardKey.f6): _chooseCustomer,
       },
@@ -432,7 +462,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
               Row(children: [
                 Expanded(flex: 7, child: SearchBarBox(controller: _query, focus: _focus,
                   hint: 'Scan Barcode / Item Code / Name', icon: Icons.qr_code_scanner,
-                  button: 'Search', onSearch: _busy ? null : _search, primary: true)),
+                  button: 'Search', onSearch: (!_busy || _searching) ? _search : null, primary: true)),
                 const SizedBox(width: 15),
                 Expanded(flex: 3, child: SearchBarBox(controller: _customerQuery,
                   hint: 'Customer QR / Phone / Code', icon: Icons.person_search,
