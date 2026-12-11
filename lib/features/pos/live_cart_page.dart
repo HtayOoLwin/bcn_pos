@@ -132,6 +132,14 @@ class _LiveCartPageState extends State<LiveCartPage> {
     _loadExchange();
     _query.addListener(_updateSuggestions);
     _syncCatalog();
+    if (widget.setup.customer.trim().isEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_busy && _customer.code.trim().isEmpty &&
+            ModalRoute.of(context)?.isCurrent == true) {
+          _chooseCustomer();
+        }
+      });
+    }
   }
 
   Future<void> _loadDefaultCustomer() async {
