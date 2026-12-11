@@ -120,7 +120,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
     Widget summaryLine(String label, Decimal? amount) => Row(
       children: [
         Expanded(child: Text(label, style: const TextStyle(color: muted, fontSize: 13))),
-        Text(_money(displayAmount(amount, primary), primary),
+        Text(_money(displayAmount(amount, primary), primary), textAlign: TextAlign.right,
           style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
       ],
     );
@@ -160,13 +160,13 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                   child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                     Text(widget.customer, textAlign: TextAlign.center, maxLines: 1,
                       overflow: TextOverflow.ellipsis, style: const TextStyle(color: muted, fontSize: 12)),
-                    Text('AMOUNT DUE · $primary', textAlign: TextAlign.center,
+                    Text('AMOUNT DUE · $primary', textAlign: TextAlign.right,
                       style: const TextStyle(color: muted, fontSize: 11, letterSpacing: 1, fontWeight: FontWeight.w600)),
-                    SizedBox(height: 54, child: FittedBox(fit: BoxFit.scaleDown,
+                    SizedBox(height: 54, child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerRight,
                       child: Text(_money(displayAmount(widget.total, primary), primary),
                         style: const TextStyle(fontSize: 46, color: green, fontWeight: FontWeight.w700)))),
                     if (other != null)
-                      Text(_money(totalSecondary, other), textAlign: TextAlign.center,
+                      Text(_money(totalSecondary, other), textAlign: TextAlign.right,
                         style: const TextStyle(fontSize: 18, color: muted, fontWeight: FontWeight.w500)),
                     const SizedBox(height: 12),
                     const Text('Payment method', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
@@ -204,6 +204,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                     TextField(
                       key: ValueKey(_selectedMode),
                       controller: selectedInput,
+                      textAlign: TextAlign.right,
                       focusNode: _amountFocus,
                       autofocus: true,
                       keyboardType: TextInputType.numberWithOptions(decimal: activeCurrency != 'KHR'),
@@ -255,10 +256,10 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                         Expanded(child: Text(invalid ? 'Check payment amounts' : short ? 'Balance' : 'Change',
                           style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: statusColor))),
                         Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                          Text(_money(displayAmount(statusAmount, primary), primary),
+                          Text(_money(displayAmount(statusAmount, primary), primary), textAlign: TextAlign.right,
                             style: TextStyle(fontSize: 23, fontWeight: FontWeight.bold, color: statusColor)),
                           if (other != null)
-                            Text(_money(displayAmount(statusAmount, other), other),
+                            Text(_money(displayAmount(statusAmount, other), other), textAlign: TextAlign.right,
                               style: TextStyle(fontSize: 12, color: statusColor)),
                         ]),
                       ]),
