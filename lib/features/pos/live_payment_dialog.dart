@@ -25,6 +25,16 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
     for (final mode in widget.modes.toSet()) mode: TextEditingController(),
   };
 
+  late String _selectedMode = _inputs.keys.first;
+  final _amountFocus = FocusNode();
+
+  void _selectMode(String mode) {
+    setState(() => _selectedMode = mode);
+    _amountFocus.requestFocus();
+    final controller = _inputs[mode]!;
+    controller.selection = TextSelection(baseOffset: 0, extentOffset: controller.text.length);
+  }
+
   String _currency(String mode) => switch (mode) {
     'Cash KHR' => 'KHR',
     'Cash USD' => 'USD',
@@ -73,6 +83,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
     for (final controller in _inputs.values) {
       controller.dispose();
     }
+    _amountFocus.dispose();
     super.dispose();
   }
 
@@ -85,61 +96,140 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
     final change = difference == null ? null :
         (difference > Decimal.zero ? difference : Decimal.zero);
     final other = widget.currency == 'USD' ? 'KHR' : widget.currency == 'KHR' ? 'USD' : null;
-    Widget totalsRow(String label, Decimal? amount, {bool large = false}) =>
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 5),
-          child: Row(children: [
-            Expanded(child: Text(label)),
-            Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-              Text(_money(amount, widget.currency),
-                style: TextStyle(fontSize: large ? 26 : 18,
-                  fontWeight: FontWeight.bold, color: large ? green : null)),
-              if (other != null)
-                Text(_money(amount == null ? null : _convert(amount, widget.currency, other), other),
-                  style: const TextStyle(color: muted)),
+    final invalid = received == null;
+    final short = remaining != null && remaining > Decimal.zero;
+    final statusColor = invalid || short ? red : green;
+    final activeCurrency = _currency(_selectedMode);
+    final totalSecondary = other == null ? null : _convert(widget.total, widget.currency, other);
+
+    Widget summaryLine(String label, Decimal? amount) => Row(
+      children: [
+        Expanded(child: Text(label, style: const TextStyle(color: muted))),
+        Text(_money(amount, widget.currency), style: const TextStyle(fontWeight: FontWeight.w600)),
+      ],
+    );
+
+    return Dialog(
+      backgroundColor: Colors.white,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+      child: SizedBox(
+        width: 680,
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Container(
+            color: red,
+            padding: const EdgeInsets.fromLTRB(24, 10, 12, 10),
+            child: Row(children: [
+              const Expanded(child: Text('Payment (F8)',
+                style: TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w700))),
+              IconButton(
+                tooltip: 'Close payment',
+                onPressed: () => Navigator.pop(context),
+                icon: const Icon(Icons.close, color: Colors.white),
+              ),
             ]),
-          ]),
-        );
-    return AlertDialog(
-      title: const Text('Payment (F8)'),
-      content: SizedBox(width: 540, child: SingleChildScrollView(
-        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Text(widget.customer, style: const TextStyle(color: muted)),
-          totalsRow('Amount due', widget.total, large: true),
-          if (widget.exchange != null)
-            Text('1 USD = ${_money(widget.exchange!.usdToKhr, "KHR")}',
-              textAlign: TextAlign.right, style: const TextStyle(color: muted)),
-          const Divider(),
-          for (final mode in _inputs.keys)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 5),
-              child: TextField(
-                controller: _inputs[mode],
-                autofocus: mode == _inputs.keys.first,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          ),
+          Flexible(child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(24, 20, 24, 20),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Text(widget.customer, textAlign: TextAlign.center,
+                style: const TextStyle(color: muted, fontSize: 13)),
+              const SizedBox(height: 6),
+              const Text('AMOUNT DUE', textAlign: TextAlign.center,
+                style: TextStyle(color: muted, fontSize: 12, letterSpacing: 1.2, fontWeight: FontWeight.w600)),
+              FittedBox(fit: BoxFit.scaleDown, child: Text(_money(widget.total, widget.currency),
+                style: const TextStyle(fontSize: 56, color: green, fontWeight: FontWeight.w700))),
+              if (other != null)
+                Text(_money(totalSecondary, other), textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 22, color: muted)),
+              if (widget.exchange != null)
+                Text('1 USD = ${_money(widget.exchange!.usdToKhr, "KHR")}',
+                  textAlign: TextAlign.center, style: const TextStyle(color: muted, fontSize: 12)),
+              const SizedBox(height: 20),
+              const Text('Payment method', style: TextStyle(fontWeight: FontWeight.w600)),
+              const SizedBox(height: 8),
+              Wrap(spacing: 8, runSpacing: 8, children: [
+                for (final mode in _inputs.keys)
+                  ChoiceChip(
+                    label: Text(mode),
+                    selected: _selectedMode == mode,
+                    selectedColor: const Color(0xffe0f2e8),
+                    backgroundColor: Colors.white,
+                    checkmarkColor: green,
+                    avatar: _selectedMode == mode ? null : Icon(
+                      mode.toLowerCase().contains('cash') ? Icons.payments_outlined :
+                      mode.toLowerCase().contains('qr') ? Icons.qr_code : Icons.account_balance_wallet_outlined,
+                      size: 18, color: muted),
+                    onSelected: (_) => _selectMode(mode),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  ),
+              ]),
+              const SizedBox(height: 16),
+              TextField(
+                key: ValueKey(_selectedMode),
+                controller: _inputs[_selectedMode],
+                focusNode: _amountFocus,
+                autofocus: true,
+                keyboardType: TextInputType.numberWithOptions(decimal: activeCurrency != 'KHR'),
                 decoration: InputDecoration(
-                  labelText: '$mode (${_currency(mode)})',
+                  labelText: 'Amount Received ($activeCurrency)',
                   hintText: '0',
-                  errorText: _amount(mode) == null ? 'Enter a valid amount' : null,
+                  prefixText: activeCurrency == 'USD' ? r'$ ' : activeCurrency == 'KHR' ? '៛ ' : '',
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(9)),
+                  errorText: _amount(_selectedMode) == null ? 'Enter a valid amount' : null,
                 ),
+                style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600),
                 onChanged: (_) => setState(() {}),
               ),
-            ),
-          const Divider(),
-          totalsRow('Total received', received),
-          totalsRow('Balance due', remaining),
-          totalsRow('Change (equivalent)', change, large: true),
-          if (received == null)
-            const Text('Check amounts and exchange rate.', style: TextStyle(color: red)),
-          const SizedBox(height: 8),
-          const Text('Payment preview only. No transaction will be posted. Confirming payment and printing are not yet enabled.',
-            style: TextStyle(color: muted, fontSize: 12)),
+              const SizedBox(height: 8),
+              Wrap(spacing: 8, runSpacing: 6, children: [
+                for (final mode in _inputs.keys)
+                  if (mode != _selectedMode && _inputs[mode]!.text.isNotEmpty)
+                    InputChip(
+                      label: Text('$mode: ${_money(_amount(mode), _currency(mode))}'),
+                      onPressed: () => _selectMode(mode),
+                      onDeleted: () => setState(() => _inputs[mode]!.clear()),
+                    ),
+              ]),
+              const SizedBox(height: 12),
+              summaryLine('Total received', received),
+              const SizedBox(height: 6),
+              summaryLine('Balance due', remaining),
+              const SizedBox(height: 14),
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: invalid || short ? const Color(0xfffff2f2) : const Color(0xffeaf6ef),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(children: [
+                  Expanded(child: Text(invalid ? 'Check payment amounts' : short ? 'Balance due' : 'Change',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: statusColor))),
+                  Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                    Text(_money(short ? remaining : change, widget.currency),
+                      style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold, color: statusColor)),
+                    if (other != null)
+                      Text(_money(invalid ? null : _convert((short ? remaining : change)!, widget.currency, other), other),
+                        style: TextStyle(color: statusColor)),
+                  ]),
+                ]),
+              ),
+              const SizedBox(height: 16),
+              SizedBox(height: 48, child: FilledButton(
+                style: FilledButton.styleFrom(backgroundColor: green,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9))),
+                onPressed: null,
+                child: const Text('Complete payment and print', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+              )),
+              const SizedBox(height: 8),
+              const Text('Payment preview only · Invoice posting and printing not connected',
+                textAlign: TextAlign.center, style: TextStyle(color: muted, fontSize: 12)),
+            ]),
+          )),
         ]),
-      )),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close')),
-        const FilledButton(onPressed: null, child: Text('Complete payment and print')),
-      ],
+      ),
     );
   }
 }
