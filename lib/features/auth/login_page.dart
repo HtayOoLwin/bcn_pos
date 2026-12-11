@@ -54,6 +54,21 @@ class _LoginPageState extends State<LoginPage> {
     }
   }
 
+  void _setProfileSelection(AuthSession session, PosBootstrapResult result) {
+    final ordered = [...result.options]..sort((a, b) {
+      if (a.isDefault != b.isDefault) return a.isDefault ? -1 : 1;
+      return a.name.compareTo(b.name);
+    });
+    final defaults = ordered.where((item) => item.isDefault).toList();
+    setState(() {
+      _selectionSession = session;
+      _options = ordered;
+      _activeProfile = result.activeProfile;
+      _activeOpeningEntry = result.activeOpeningEntry;
+      _selectedProfile = result.activeProfile ?? (defaults.length == 1 ? defaults.single.name : ordered.first.name);
+    });
+  }
+
   Future<void> _submit() async {
     if (_busy || !(_form.currentState?.validate() ?? false)) return;
     setState(() {
@@ -83,26 +98,22 @@ class _LoginPageState extends State<LoginPage> {
       if (!mounted) return;
       final setup = result.setup;
       if (setup == null) {
-        final ordered = [...result.options]..sort((a, b) {
-          if (a.isDefault != b.isDefault) return a.isDefault ? -1 : 1;
-          return a.name.compareTo(b.name);
-        });
-        final defaults = ordered.where((item) => item.isDefault).toList();
-        setState(() {
-          _selectionSession = activeSession;
-          _options = ordered;
-          _activeProfile = result.activeProfile;
-          _activeOpeningEntry = result.activeOpeningEntry;
-          _selectedProfile = result.activeProfile ?? (defaults.length == 1 ? defaults.single.name : ordered.first.name);
-        });
+        _setProfileSelection(activeSession, result);
         keepSession = true;
         return;
       }
-      await Navigator.of(context).push<void>(
+      final closed = await Navigator.of(context).push<bool>(
         MaterialPageRoute(
           builder: (_) => PosWorkspace(session: activeSession, setup: setup),
         ),
       );
+      if (closed == true && mounted) {
+        final next = await PosBootstrap.load(activeSession);
+        if (mounted && next.setup == null) {
+          _setProfileSelection(activeSession, next);
+          keepSession = true;
+        }
+      }
     } on FormatException catch (error) {
       if (mounted) setState(() => _error = error.message.toString());
     } catch (_) {
@@ -130,11 +141,18 @@ class _LoginPageState extends State<LoginPage> {
         throw const FormatException('POS Profile selection was not completed.');
       }
       opened = true;
-      await Navigator.of(context).push<void>(
+      final closed = await Navigator.of(context).push<bool>(
         MaterialPageRoute(
           builder: (_) => PosWorkspace(session: session, setup: setup),
         ),
       );
+      if (closed == true && mounted) {
+        final next = await PosBootstrap.load(session);
+        if (mounted && next.setup == null) {
+          _setProfileSelection(session, next);
+          opened = false;
+        }
+      }
     } on FormatException catch (error) {
       if (mounted) setState(() => _error = error.message.toString());
     } catch (_) {
