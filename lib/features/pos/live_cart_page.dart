@@ -149,7 +149,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
       if (mounted && customer != null && customer.code.trim().isNotEmpty &&
           _customer.code == widget.setup.customer) {
         setState(() => _customer = customer);
-        _schedulePreview();
+        _schedulePreview(silent: true);
       }
     } catch (_) {
       // Default customer details may be unavailable; manual selection remains available.
@@ -169,7 +169,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
         _customer = selected;
         _customerQuery.clear();
       });
-      _schedulePreview();
+      _schedulePreview(silent: true);
     } finally {
       if (mounted) {
         setState(() => _busy = false);
@@ -215,6 +215,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
   ({Decimal subtotal, Decimal discount, Decimal tax, Decimal total})? _preview;
   String? _previewError;
   bool _previewLoading = false;
+  bool _silentPreview = false;
 
   void _refreshTotals() {
     _schedulePreview(immediate: true);
@@ -222,7 +223,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
     _restoreScanFocus();
   }
 
-  void _schedulePreview({bool immediate = false}) {
+  void _schedulePreview({bool immediate = false, bool silent = false}) {
     _previewTimer?.cancel();
     final revision = ++_previewRevision;
     if (!mounted) return;
@@ -230,6 +231,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
       _preview = null;
       _previewError = null;
       _previewLoading = _cart.isNotEmpty;
+      _silentPreview = silent;
     });
     if (_cart.isEmpty) return;
     if (immediate) {
@@ -597,7 +599,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
                           const Divider(height: 16),
                           Text('ESTIMATED TOTAL · $_primaryCurrency', style: const TextStyle(color: muted)),
                           Align(alignment: Alignment.centerRight, child: _dualAmount(_preview?.total ?? _total, large: true)),
-                          if (_previewLoading) const LinearProgressIndicator(),
+                          if (_previewLoading && !_silentPreview) const LinearProgressIndicator(),
                           if (_previewError != null) Text(_previewError!, style: const TextStyle(color: red, fontSize: 12)),
                           if (_preview == null && _cart.isNotEmpty) const Text('Total before server adjustments', style: TextStyle(color: muted, fontSize: 12)),
                           if (_exchangeLoading) const LinearProgressIndicator(),
