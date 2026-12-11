@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:decimal/decimal.dart';
@@ -155,6 +157,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
         _customer = selected;
         _customerQuery.clear();
       });
+      _schedulePreview();
     } finally {
       if (mounted) {
         setState(() => _busy = false);
@@ -174,6 +177,8 @@ class _LiveCartPageState extends State<LiveCartPage> {
 
   @override
   void dispose() {
+    _previewTimer?.cancel();
+    _previewRevision++;
     _query.removeListener(_updateSuggestions);
     _catalog.local.close();
     _query.dispose();
@@ -192,6 +197,66 @@ class _LiveCartPageState extends State<LiveCartPage> {
   Decimal get _total => _cart.fold(
     Decimal.zero, (sum, row) => sum + _amount(row.item, row.qty),
   );
+
+  Timer? _previewTimer;
+  int _previewRevision = 0;
+  ({Decimal subtotal, Decimal discount, Decimal tax, Decimal total})? _preview;
+  String? _previewError;
+  bool _previewLoading = false;
+
+  void _schedulePreview() {
+    _previewTimer?.cancel();
+    final revision = ++_previewRevision;
+    if (!mounted) return;
+    setState(() {
+      _preview = null;
+      _previewError = null;
+      _previewLoading = _cart.isNotEmpty;
+    });
+    if (_cart.isEmpty) return;
+    _previewTimer = Timer(const Duration(milliseconds: 500), () {
+      _loadPreview(revision);
+    });
+  }
+
+  Future<void> _loadPreview(int revision) async {
+    if (!mounted || revision != _previewRevision) return;
+    try {
+      final response = await widget.session.client.post<Map<String, dynamic>>(
+        'api/method/bcn_pos_preview_totals',
+        data: {
+          'pos_profile': widget.setup.profile,
+          'customer': _customer.code,
+          'items': jsonEncode(_cart.map((row) => {
+            'item_code': row.item.code,
+            'uom': row.item.uom,
+            'qty': row.qty,
+          }).toList()),
+        },
+      );
+      if (!mounted || revision != _previewRevision) return;
+      final data = response.data?['message'];
+      if (data is! Map || data['currency'] != widget.setup.currency) {
+        throw const FormatException('Invalid totals preview.');
+      }
+      Decimal amount(String key) => Decimal.parse(data[key].toString());
+      final subtotal = amount('subtotal');
+      final discount = amount('discount');
+      final tax = amount('additional_tax');
+      final total = amount('grand_total');
+      setState(() {
+        _preview = (subtotal: subtotal, discount: discount, tax: tax, total: total);
+        _previewLoading = false;
+      });
+    } catch (error) {
+      if (!mounted || revision != _previewRevision) return;
+      setState(() {
+        _previewLoading = false;
+        _previewError = 'Totals unavailable · check ERPNext preview API';
+      });
+      debugPrint('POS totals preview: $error');
+    }
+  }
 
   final _pendingScans = <String>[];
   bool _searching = false;
@@ -280,6 +345,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
       _page = 0;
       _selected = 0;
     });
+    _schedulePreview();
   }
 
   void _restoreScanFocus() {
@@ -305,6 +371,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
         _selected = index;
       }
     });
+    _schedulePreview();
     _restoreScanFocus();
   }
 
@@ -436,21 +503,27 @@ class _LiveCartPageState extends State<LiveCartPage> {
                             child: Row(children: [
                               const Text('Subtotal', style: TextStyle(color: muted)),
                               const SizedBox(width: 8),
-                              Expanded(child: Align(alignment: Alignment.centerRight, child: _dualAmount(_total, bold: true))),
+                              Expanded(child: Align(alignment: Alignment.centerRight, child: _dualAmount(_preview?.subtotal ?? _total, bold: true))),
                             ]),
                           ),
-                          for (final label in ['Discount', 'Additional Tax'])
+                          for (final entry in [('Discount', _preview?.discount), ('Additional Tax', _preview?.tax)])
                             Padding(
                               padding: const EdgeInsets.symmetric(vertical: 4),
                               child: Row(children: [
-                                Text(label, style: const TextStyle(color: muted)),
-                                const Spacer(),
-                                const Text('Pending', style: TextStyle(fontWeight: FontWeight.bold)),
+                                Text(entry.$1, style: const TextStyle(color: muted)),
+                                const SizedBox(width: 8),
+                                Expanded(child: Align(alignment: Alignment.centerRight,
+                                  child: entry.$2 != null || _cart.isEmpty
+                                    ? _dualAmount(entry.$2 ?? Decimal.zero, bold: true)
+                                    : const Text('—', style: TextStyle(fontWeight: FontWeight.bold)))),
                               ]),
                             ),
                           const Divider(height: 16),
                           Text('ESTIMATED TOTAL · $_primaryCurrency', style: const TextStyle(color: muted)),
-                          Align(alignment: Alignment.centerRight, child: _dualAmount(_total, large: true)),
+                          Align(alignment: Alignment.centerRight, child: _dualAmount(_preview?.total ?? _total, large: true)),
+                          if (_previewLoading) const LinearProgressIndicator(),
+                          if (_previewError != null) Text(_previewError!, style: const TextStyle(color: red, fontSize: 12)),
+                          if (_preview == null && _cart.isNotEmpty) const Text('Total before server adjustments', style: TextStyle(color: muted, fontSize: 12)),
                           if (_exchangeLoading) const LinearProgressIndicator(),
                           if (_exchange != null)
                             Text('1 USD = ${_money(_exchange!.usdToKhr, "KHR")}',
