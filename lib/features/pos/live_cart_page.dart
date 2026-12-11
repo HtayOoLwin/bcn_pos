@@ -101,27 +101,33 @@ class _LiveCartPageState extends State<LiveCartPage> {
     return _exchange?.convert(amount, source, target);
   }
 
-  Widget _dualAmount(Decimal amount, {bool bold = false, bool large = false}) {
+  Widget _dualAmount(Decimal? amount, {bool bold = false, bool large = false}) {
     final secondary = _secondaryCurrency;
+    Widget amountLine(String currency, {required bool secondaryLine}) {
+      final fontSize = secondaryLine ? (large ? 22.0 : 11.0) : (large ? 54.0 : 14.0);
+      return SizedBox(
+        height: fontSize * 1.4,
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerRight,
+          child: Text(
+            amount == null ? '—' : _money(_converted(amount, currency), currency),
+            style: TextStyle(
+              fontSize: fontSize,
+              color: secondaryLine ? muted : (large ? green : null),
+              fontWeight: !secondaryLine && (bold || large) ? FontWeight.bold : FontWeight.normal,
+            ),
+          ),
+        ),
+      );
+    }
+
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
-        FittedBox(
-          fit: BoxFit.scaleDown,
-          alignment: Alignment.centerRight,
-          child: Text(_money(_converted(amount, _primaryCurrency), _primaryCurrency),
-            style: TextStyle(fontSize: large ? 54 : null,
-              color: large ? green : null,
-              fontWeight: bold || large ? FontWeight.bold : FontWeight.normal)),
-        ),
-        if (secondary != null)
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerRight,
-            child: Text(_money(_converted(amount, secondary), secondary),
-              style: TextStyle(fontSize: large ? 22 : 11, color: muted)),
-          ),
+        amountLine(_primaryCurrency, secondaryLine: false),
+        if (secondary != null) amountLine(secondary, secondaryLine: true),
       ],
     );
   }
@@ -595,9 +601,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
                                 Text(entry.$1, style: const TextStyle(color: muted)),
                                 const SizedBox(width: 8),
                                 Expanded(child: Align(alignment: Alignment.centerRight,
-                                  child: entry.$2 != null || _cart.isEmpty
-                                    ? _dualAmount(entry.$2 ?? Decimal.zero, bold: true)
-                                    : const Text('—', style: TextStyle(fontWeight: FontWeight.bold)))),
+                                  child: _dualAmount(_cart.isEmpty ? Decimal.zero : entry.$2, bold: true))),
                               ]),
                             ),
                           const Divider(height: 16),
