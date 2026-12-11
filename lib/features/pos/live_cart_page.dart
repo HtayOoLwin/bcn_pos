@@ -15,6 +15,7 @@ import 'pos_widgets.dart';
 import 'models.dart';
 import 'pos_dialogs.dart';
 import 'shift_dialog.dart';
+import 'live_payment_dialog.dart';
 
 class LiveCartPage extends StatefulWidget {
   const LiveCartPage({super.key, required this.session, required this.setup});
@@ -448,6 +449,34 @@ class _LiveCartPageState extends State<LiveCartPage> {
     _restoreScanFocus();
   }
 
+  bool get _canPay => !_busy && _cart.isNotEmpty &&
+      !_previewLoading && _previewError == null && _preview != null &&
+      _customer.code.trim().isNotEmpty && widget.setup.openingEntry != null &&
+      widget.setup.payments.isNotEmpty;
+
+  Future<void> _openPayment() async {
+    if (!_canPay) return;
+    final total = _preview!.total;
+    setState(() => _busy = true);
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (_) => LivePaymentDialog(
+          customer: _customer.code,
+          currency: widget.setup.currency,
+          total: total,
+          modes: widget.setup.payments,
+          exchange: _exchange,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+        _restoreScanFocus();
+      }
+    }
+  }
+
   Future<void> _closeShift() async {
     if (_busy || widget.setup.openingEntry == null) return;
     if (_cart.isNotEmpty) {
@@ -641,8 +670,8 @@ class _LiveCartPageState extends State<LiveCartPage> {
               const SizedBox(height: 6),
               SizedBox(
                 height: compact ? 44 : 60,
-                child: const FilledButton(onPressed: null,
-                  child: FittedBox(fit: BoxFit.scaleDown, child: Text('PAYMENT (F8)', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)))),
+                child: FilledButton(onPressed: _canPay ? _openPayment : null,
+                  child: const FittedBox(fit: BoxFit.scaleDown, child: Text('PAYMENT (F8)', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)))),
               ),
               const SizedBox(height: 6),
               const Row(children: [
@@ -671,6 +700,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
         const SingleActivator(LogicalKeyboardKey.f2): () { if (!_busy || _searching) _search(); },
         const SingleActivator(LogicalKeyboardKey.f3): _editQuantity,
         const SingleActivator(LogicalKeyboardKey.f6): _chooseCustomer,
+        const SingleActivator(LogicalKeyboardKey.f8): _openPayment,
       },
       child: Focus(
         child: Scaffold(body: Column(children: [
