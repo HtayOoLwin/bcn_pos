@@ -28,6 +28,9 @@ class _LoginPageState extends State<LoginPage> {
   AuthSession? _selectionSession;
   List<PosProfileOption> _options = [];
   String? _selectedProfile;
+  String? _activeProfile, _activeOpeningEntry;
+
+  bool _canSelect(String name) => _activeProfile == null || _activeProfile == name;
 
   @override
   void initState() {
@@ -88,7 +91,9 @@ class _LoginPageState extends State<LoginPage> {
         setState(() {
           _selectionSession = activeSession;
           _options = ordered;
-          _selectedProfile = defaults.length == 1 ? defaults.single.name : null;
+          _activeProfile = result.activeProfile;
+          _activeOpeningEntry = result.activeOpeningEntry;
+          _selectedProfile = result.activeProfile ?? (defaults.length == 1 ? defaults.single.name : ordered.first.name);
         });
         keepSession = true;
         return;
@@ -111,7 +116,7 @@ class _LoginPageState extends State<LoginPage> {
   Future<void> _continueProfile() async {
     final session = _selectionSession;
     final selected = _selectedProfile;
-    if (_busy || session == null || selected == null) return;
+    if (_busy || session == null || selected == null || !_canSelect(selected)) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -145,6 +150,8 @@ class _LoginPageState extends State<LoginPage> {
             _selectionSession = null;
             _options = [];
             _selectedProfile = null;
+            _activeProfile = null;
+            _activeOpeningEntry = null;
           }
         });
       }
@@ -164,6 +171,8 @@ class _LoginPageState extends State<LoginPage> {
       _selectionSession = null;
       _options = [];
       _selectedProfile = null;
+      _activeProfile = null;
+      _activeOpeningEntry = null;
       _busy = false;
     });
   }
@@ -176,6 +185,11 @@ class _LoginPageState extends State<LoginPage> {
         style: TextStyle(fontSize: compact ? 28 : 32, fontWeight: FontWeight.w700)),
       const SizedBox(height: 8),
       const Text('Select your POS profile to continue.', style: TextStyle(color: muted)),
+      if (_activeProfile != null)
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: const Text('Close the active shift in ERPNext before switching profiles.', style: TextStyle(color: muted, fontSize: 12)),
+        ),
       const SizedBox(height: 20),
       ConstrainedBox(
         constraints: const BoxConstraints(maxHeight: 300),
@@ -192,23 +206,28 @@ class _LoginPageState extends State<LoginPage> {
                     side: BorderSide(color: _selectedProfile == item.name ? red : line),
                   ),
                   child: ListTile(
-                    enabled: !_busy,
-                    leading: const Icon(Icons.point_of_sale),
+                    enabled: !_busy && _canSelect(item.name),
+                    leading: Icon(_canSelect(item.name) ? Icons.point_of_sale : Icons.lock_outline),
                     title: Text(item.name),
                     subtitle: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(item.company),
                         Text(item.warehouse),
-                        if (item.isDefault)
+                        if (item.name == _activeProfile) ...[
+                          const Text('Active Shift', style: TextStyle(color: green, fontWeight: FontWeight.bold, fontSize: 12)),
+                          Text(_activeOpeningEntry ?? '', style: const TextStyle(color: muted, fontSize: 12)),
+                        ] else if (!_canSelect(item.name))
+                          Text('Close $_activeProfile shift to switch', style: const TextStyle(color: muted, fontSize: 12))
+                        else if (item.isDefault)
                           const Text('Default POS Profile', style: TextStyle(color: green, fontSize: 12)),
                       ],
                     ),
                     trailing: Icon(
-                      _selectedProfile == item.name ? Icons.check_circle : Icons.radio_button_unchecked,
+                      !_canSelect(item.name) ? Icons.lock_outline : (_selectedProfile == item.name ? Icons.check_circle : Icons.radio_button_unchecked),
                       color: _selectedProfile == item.name ? red : muted,
                     ),
-                    onTap: _busy ? null : () => setState(() => _selectedProfile = item.name),
+                    onTap: _busy || !_canSelect(item.name) ? null : () => setState(() => _selectedProfile = item.name),
                   ),
                 ),
               ),
@@ -222,7 +241,7 @@ class _LoginPageState extends State<LoginPage> {
         height: 44,
         child: FilledButton(
           style: FilledButton.styleFrom(backgroundColor: red),
-          onPressed: _busy || _selectedProfile == null ? null : _continueProfile,
+          onPressed: _busy || _selectedProfile == null || !_canSelect(_selectedProfile!) ? null : _continueProfile,
           child: _busy
               ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
               : Text(_selectedProfile == null ? 'Continue' : 'Continue to $_selectedProfile  →'),
