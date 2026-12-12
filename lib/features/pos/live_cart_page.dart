@@ -605,7 +605,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
       final rate = Decimal.parse(quote['usd_to_khr'].toString());
       final modes = quote['modes'];
       if (!LiveExchange.supports(currency) || total <= Decimal.zero ||
-          rate <= Decimal.zero || modes is! List || modes.isEmpty) {
+          rate <= Decimal.zero || modes is! List || modes.length != 1 || modes.first != 'Cash $currency') {
         throw const FormatException('Invalid currency or tender setup.');
       }
       final quoteExchange = LiveExchange(rate);
@@ -629,6 +629,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
         'tenders': jsonEncode(tender['tenders']),
         'change_currency': tender['change_currency'],
         'change_amount': tender['change_amount'],
+        'remark': tender['remark'],
       };
       _pendingCartId = requestId;
       final receipt = await _paymentService.submit(payload);
