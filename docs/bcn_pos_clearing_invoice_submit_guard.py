@@ -10,7 +10,7 @@ if doc.is_return and doc.return_against:
     if previous and json.loads(previous).get("strategy") == "bcn_clearing_v1":
         frappe.throw("Clearing pilot returns require a paired refund workflow; do not submit a standard POS return")
 clearing_account = frappe.db.get_value("Company", doc.company, "custom_default_pos_clearing_account")
-if clearing_account and set(("Cash USD", "Cash KHR")).issubset(set(profile_modes)):
+if doc.get("custom_bcn_tender_details") and json.loads(doc.custom_bcn_tender_details).get("strategy") == "bcn_clearing_v1":
     if doc.is_return:
         frappe.throw("Returns are disabled in the clearing pilot")
     if not doc.get("custom_bcn_tender_details"):
