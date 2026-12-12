@@ -604,8 +604,9 @@ class _LiveCartPageState extends State<LiveCartPage> {
       final total = Decimal.parse(quote['payable'].toString());
       final rate = Decimal.parse(quote['usd_to_khr'].toString());
       final modes = quote['modes'];
+      final modeDetails = quote['mode_details'];
       if (!LiveExchange.supports(currency) || total <= Decimal.zero ||
-          rate <= Decimal.zero || modes is! List || modes.length != 1 || modes.first != 'Cash $currency') {
+          rate <= Decimal.zero || modes is! List || modes.isEmpty || modeDetails is! Map) {
         throw const FormatException('Invalid currency or tender setup.');
       }
       final quoteExchange = LiveExchange(rate);
@@ -617,6 +618,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
           customerCurrency: currency,
           total: total,
           modes: modes.map((mode) => mode.toString()).toList(),
+          modeDetails: Map<String, dynamic>.from(modeDetails),
           exchange: quoteExchange,
         ),
       );
