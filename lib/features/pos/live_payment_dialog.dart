@@ -36,6 +36,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
     ),
   );
   final _amountFocus = FocusNode();
+  final _remark = TextEditingController();
   late String _changeCurrency = widget.displayCurrency;
 
   void _selectMode(String mode) {
@@ -94,6 +95,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
       controller.dispose();
     }
     _amountFocus.dispose();
+    _remark.dispose();
     super.dispose();
   }
 
@@ -123,7 +125,8 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
     final statusOther = statusCurrency == 'USD' ? 'KHR' : 'USD';
     final rawChange = displayAmount(change, _changeCurrency);
     final nativeChange = rawChange == null ? null : Decimal.parse(double.parse(rawChange.toString()).toStringAsFixed(_changeCurrency == 'KHR' ? 0 : 2));
-    final canComplete = !invalid && !short && payable > Decimal.zero && nativeChange != null;
+    final needsRemark = change != null && change > Decimal.zero && _changeCurrency != widget.currency;
+    final canComplete = !invalid && !short && payable > Decimal.zero && nativeChange != null && (!needsRemark || _remark.text.trim().isNotEmpty);
 
     Widget summaryLine(String label, Decimal? amount) => Row(
       children: [
@@ -229,27 +232,6 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                       onChanged: (_) => setState(() {}),
                     ),
                     const SizedBox(height: 6),
-                    // One reserved line avoids layout jumps for split payments.
-                    SizedBox(height: 28, child: Row(children: [
-                      Expanded(child: Text(
-                        _inputs.keys.where((mode) => mode != _selectedMode && _inputs[mode]!.text.isNotEmpty)
-                          .map((mode) => '$mode: ${_money(_amount(mode), _currency(mode))}').join('  ·  '),
-                        maxLines: 1, overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(color: muted, fontSize: 12),
-                      )),
-                      if (_inputs.keys.any((mode) => mode != _selectedMode && _inputs[mode]!.text.isNotEmpty))
-                        TextButton(
-                          style: TextButton.styleFrom(visualDensity: VisualDensity.compact,
-                            padding: const EdgeInsets.symmetric(horizontal: 8), minimumSize: const Size(0, 28),
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap),
-                          onPressed: () => setState(() {
-                            for (final mode in _inputs.keys) {
-                              if (mode != _selectedMode) { _inputs[mode]!.clear(); }
-                            }
-                          }),
-                          child: const Text('Clear others', style: TextStyle(fontSize: 11)),
-                        ),
-                    ])),
                     summaryLine('Total received', received),
                     const SizedBox(height: 3),
                     summaryLine('Balance', remaining),
@@ -282,6 +264,15 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                         ]),
                       ]),
                     ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: _remark,
+                      maxLength: 500,
+                      maxLines: 1,
+                      decoration: InputDecoration(labelText: needsRemark ? 'Remark (required for other-currency change)' : 'Remark (optional)', counterText: '', isDense: true, border: const OutlineInputBorder()),
+                      onChanged: (_) => setState(() {}),
+                    ),
+                    if (needsRemark) const Text('Change is recorded only; reconcile cash currencies separately.', style: TextStyle(fontSize: 11, color: muted)),
                     const SizedBox(height: 10),
                     SizedBox(height: 40, child: FilledButton(
                       style: FilledButton.styleFrom(backgroundColor: green,
@@ -299,6 +290,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                           'tenders': amounts,
                           'change_currency': _changeCurrency,
                           'change_amount': double.parse(nativeChange.toString()),
+                          'remark': _remark.text.trim(),
                         });
                       } : null,
                       child: const Text('Complete payment and print', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
