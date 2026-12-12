@@ -10,6 +10,7 @@ class LivePaymentDialog extends StatefulWidget {
     super.key, required this.customer, required this.currency,
     this.customerCurrency,
     required this.total, required this.modes, required this.exchange,
+    required this.modeDetails,
   });
 
   final String customer, currency;
@@ -17,6 +18,7 @@ class LivePaymentDialog extends StatefulWidget {
   String get displayCurrency => customerCurrency ?? currency;
   final Decimal total;
   final List<String> modes;
+  final Map<String, dynamic> modeDetails;
   final LiveExchange? exchange;
 
   @override
@@ -28,29 +30,36 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
     for (final mode in widget.modes.toSet()) mode: TextEditingController(),
   };
 
+  bool _enabled(String mode) => widget.modeDetails[mode] is Map &&
+      widget.modeDetails[mode]['enabled'] == true;
+  String _reason(String mode) =>
+      widget.modeDetails[mode]?['reason']?.toString() ?? 'Unavailable';
+  bool _cash(String mode) => widget.modeDetails[mode]?['type'] == 'Cash';
+
   late String _selectedMode = _inputs.keys.firstWhere(
-    (mode) => _currency(mode) == widget.displayCurrency && mode.toLowerCase().contains('cash'),
-    orElse: () => _inputs.keys.firstWhere(
-      (mode) => _currency(mode) == widget.displayCurrency,
-      orElse: () => _inputs.keys.first,
-    ),
+    (mode) => _enabled(mode) && _cash(mode),
+    orElse: () => _inputs.keys.firstWhere(_enabled, orElse: () => _inputs.keys.first),
   );
   final _amountFocus = FocusNode();
   final _remark = TextEditingController();
   late String _changeCurrency = widget.displayCurrency;
 
   void _selectMode(String mode) {
-    setState(() => _selectedMode = mode);
+    if (!_enabled(mode)) return;
+    setState(() {
+      _selectedMode = mode;
+      for (final entry in _inputs.entries) {
+        if (entry.key != mode) entry.value.clear();
+      }
+      if (!_cash(mode)) _inputs[mode]!.text = widget.total.toString();
+    });
     _amountFocus.requestFocus();
     final controller = _inputs[mode]!;
     controller.selection = TextSelection(baseOffset: 0, extentOffset: controller.text.length);
   }
 
-  String _currency(String mode) => switch (mode) {
-    'Cash KHR' => 'KHR',
-    'Cash USD' => 'USD',
-    _ => widget.currency,
-  };
+  String _currency(String mode) =>
+      widget.modeDetails[mode]?['currency']?.toString() ?? widget.currency;
 
   Decimal? _amount(String mode) {
     final value = _inputs[mode]!.text.trim();
@@ -68,16 +77,9 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
       from == to ? amount : widget.exchange?.convert(amount, from, to);
 
   Decimal? get _received {
-    var result = Decimal.zero;
-    for (final mode in _inputs.keys) {
-      final amount = _amount(mode);
-      if (amount == null) return null;
-      if (amount == Decimal.zero) continue;
-      final converted = _convert(amount, _currency(mode), widget.currency);
-      if (converted == null) return null;
-      result += converted;
-    }
-    return result;
+    if (!_enabled(_selectedMode)) return null;
+    final amount = _amount(_selectedMode);
+    return amount == null ? null : _convert(amount, _currency(_selectedMode), widget.currency);
   }
 
   String _money(Decimal? amount, String currency) {
@@ -87,6 +89,14 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
       symbol: currency == 'KHR' ? '៛' : currency == 'USD' ? r'$' : currency,
       decimalDigits: currency == 'KHR' ? 0 : 2,
     ).format(double.parse(amount.toString()));
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    if (_enabled(_selectedMode) && !_cash(_selectedMode)) {
+      _inputs[_selectedMode]!.text = widget.total.toString();
+    }
   }
 
   @override
@@ -126,7 +136,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
     final rawChange = displayAmount(change, _changeCurrency);
     final nativeChange = rawChange == null ? null : Decimal.parse(double.parse(rawChange.toString()).toStringAsFixed(_changeCurrency == 'KHR' ? 0 : 2));
     final needsRemark = change != null && change > Decimal.zero && _changeCurrency != widget.currency;
-    final canComplete = !invalid && !short && payable > Decimal.zero && nativeChange != null && (!needsRemark || _remark.text.trim().isNotEmpty);
+    final canComplete = _enabled(_selectedMode) && !invalid && !short && payable > Decimal.zero && nativeChange != null && (_cash(_selectedMode) || received == payable) && (!needsRemark || _remark.text.trim().isNotEmpty);
 
     Widget summaryLine(String label, Decimal? amount) => Row(
       children: [
@@ -189,7 +199,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                         isExpanded: true,
                         decoration: const InputDecoration(isDense: true, border: OutlineInputBorder()),
                         items: [for (final mode in _inputs.keys)
-                          DropdownMenuItem(value: mode, child: Text(mode, overflow: TextOverflow.ellipsis))],
+                          DropdownMenuItem(value: mode, enabled: _enabled(mode), child: Text(_enabled(mode) ? mode : '$mode (Unavailable)', overflow: TextOverflow.ellipsis))],
                         onChanged: (mode) { if (mode != null) { _selectMode(mode); } },
                       )
                     else
@@ -206,15 +216,24 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                               checkmarkColor: green,
                               visualDensity: VisualDensity.compact,
                               materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              onSelected: (_) => _selectMode(mode),
+                              onSelected: _enabled(mode) ? (_) => _selectMode(mode) : null,
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                             ),
                           )),
                       ]),
+                    if (widget.modes.any((mode) => !_enabled(mode)))
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Text(widget.modes.where((mode) => !_enabled(mode)).map((mode) => '$mode: ${_reason(mode)}').join(' · '),
+                          maxLines: 2, overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 11, color: muted)),
+                      ),
                     const SizedBox(height: 10),
                     TextField(
                       key: ValueKey(_selectedMode),
                       controller: selectedInput,
+                      enabled: _enabled(_selectedMode),
+                      readOnly: !_cash(_selectedMode),
                       textAlign: TextAlign.right,
                       focusNode: _amountFocus,
                       autofocus: true,
@@ -235,7 +254,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                     summaryLine('Total received', received),
                     const SizedBox(height: 3),
                     summaryLine('Balance', remaining),
-                    if (change != null && change > Decimal.zero)
+                    if (_cash(_selectedMode) && change != null && change > Decimal.zero)
                       Row(children: [
                         const Expanded(child: Text('Change currency', style: TextStyle(fontSize: 12))),
                         for (final unit in ['USD', 'KHR'])
@@ -278,14 +297,9 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                       style: FilledButton.styleFrom(backgroundColor: green,
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8))),
                       onPressed: canComplete ? () {
-                        final amounts = <String, double>{};
-                        for (final mode in _inputs.keys) {
-                          final amount = _amount(mode);
-                          if (amount == null) { return; }
-                          if (amount > Decimal.zero) {
-                            amounts[mode] = double.parse(amount.toString());
-                          }
-                        }
+                        final amount = _amount(_selectedMode);
+                        if (amount == null || amount <= Decimal.zero) return;
+                        final amounts = <String, double>{_selectedMode: double.parse(amount.toString())};
                         Navigator.pop(context, <String, dynamic>{
                           'tenders': amounts,
                           'change_currency': _changeCurrency,
