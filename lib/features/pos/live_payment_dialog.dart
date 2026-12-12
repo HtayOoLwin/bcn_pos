@@ -42,7 +42,6 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
   );
   final _amountFocus = FocusNode();
   final _remark = TextEditingController();
-  late String _changeCurrency = widget.displayCurrency;
 
   void _selectMode(String mode) {
     if (!_enabled(mode)) return;
@@ -131,12 +130,14 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
 
     final selectedInput = _inputs[_selectedMode]!;
     final statusAmount = short ? remaining : change;
-    final statusCurrency = short ? primary : _changeCurrency;
+    // Change is displayed in both currencies. The invoice currency is the
+    // reference amount; actual change denomination can be noted in Remark.
+    final statusCurrency = widget.currency;
     final statusOther = statusCurrency == 'USD' ? 'KHR' : 'USD';
-    final rawChange = displayAmount(change, _changeCurrency);
-    final nativeChange = rawChange == null ? null : Decimal.parse(double.parse(rawChange.toString()).toStringAsFixed(_changeCurrency == 'KHR' ? 0 : 2));
-    final needsRemark = change != null && change > Decimal.zero && _changeCurrency != widget.currency;
-    final canComplete = _enabled(_selectedMode) && !invalid && !short && payable > Decimal.zero && nativeChange != null && (_cash(_selectedMode) || received == payable) && (!needsRemark || _remark.text.trim().isNotEmpty);
+    final nativeChange = change;
+    final canComplete = _enabled(_selectedMode) && !invalid && !short &&
+        payable > Decimal.zero && nativeChange != null &&
+        (_cash(_selectedMode) || received == payable);
 
     Widget summaryLine(String label, Decimal? amount) => Row(
       children: [
@@ -254,16 +255,6 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                     summaryLine('Total received', received),
                     const SizedBox(height: 3),
                     summaryLine('Balance', remaining),
-                    if (_cash(_selectedMode) && change != null && change > Decimal.zero)
-                      Row(children: [
-                        const Expanded(child: Text('Change currency', style: TextStyle(fontSize: 12))),
-                        for (final unit in ['USD', 'KHR'])
-                          Padding(padding: const EdgeInsets.only(left: 4), child: ChoiceChip(
-                            label: Text(unit), selected: _changeCurrency == unit,
-                            visualDensity: VisualDensity.compact,
-                            onSelected: (_) => setState(() => _changeCurrency = unit),
-                          )),
-                      ]),
                     const SizedBox(height: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
@@ -288,10 +279,9 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                       controller: _remark,
                       maxLength: 500,
                       maxLines: 1,
-                      decoration: InputDecoration(labelText: needsRemark ? 'Remark (required for other-currency change)' : 'Remark (optional)', counterText: '', isDense: true, border: const OutlineInputBorder()),
+                      decoration: InputDecoration(labelText: 'Remark (optional)', counterText: '', isDense: true, border: const OutlineInputBorder()),
                       onChanged: (_) => setState(() {}),
                     ),
-                    if (needsRemark) const Text('Change is recorded only; reconcile cash currencies separately.', style: TextStyle(fontSize: 11, color: muted)),
                     const SizedBox(height: 10),
                     SizedBox(height: 40, child: FilledButton(
                       style: FilledButton.styleFrom(backgroundColor: green,
@@ -302,7 +292,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                         final amounts = <String, double>{_selectedMode: double.parse(amount.toString())};
                         Navigator.pop(context, <String, dynamic>{
                           'tenders': amounts,
-                          'change_currency': _changeCurrency,
+                          'change_currency': widget.currency,
                           'change_amount': double.parse(nativeChange.toString()),
                           'remark': _remark.text.trim(),
                         });
