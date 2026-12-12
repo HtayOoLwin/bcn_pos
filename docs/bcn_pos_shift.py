@@ -22,10 +22,22 @@ if not isinstance(amounts, dict):
 
 clearing_mode = "BCN POS Clearing"
 configured = [row.mode_of_payment for row in profile.payments]
-clearing_enabled = bool(frappe.db.get_value("Company", profile.company, "custom_default_pos_clearing_account"))
-# Standard opening/closing amounts stay in USD; the snapshot retains native cash.
-if clearing_enabled:
-    clearing_account = frappe.db.get_value("Company", profile.company, "custom_default_pos_clearing_account")
+# New shifts never require clearing configuration. Preserve the old workflow
+# only for an existing opening that actually carries a legacy snapshot.
+clearing_enabled = False
+legacy_snapshot = None
+if action in ("summary", "close"):
+    legacy_opening = frappe.get_doc("POS Opening Entry", frappe.form_dict.get("opening_entry"))
+    legacy_opening.check_permission("read")
+    if legacy_opening.user != user or legacy_opening.pos_profile != profile.name or legacy_opening.company != profile.company:
+        frappe.throw("Opening Entry access denied")
+    if legacy_opening.get("custom_bcn_cash_snapshot"):
+        legacy_snapshot = json.loads(legacy_opening.custom_bcn_cash_snapshot)
+        if legacy_snapshot.get("version") != 1:
+            frappe.throw("Unsupported opening snapshot")
+        clearing_enabled = True
+if legacy_snapshot:
+    clearing_account = legacy_snapshot.get("accounts", {}).get(clearing_mode)
     if not clearing_account:
         frappe.throw("Set Default POS Clearing Account in Company")
     clearing_mop = frappe.get_doc("Mode of Payment", clearing_mode)
@@ -44,8 +56,6 @@ if clearing_enabled:
     if not frappe.db.exists("Server Script", {"name": "BCN POS Clearing Closing Guard", "disabled": 0}):
         frappe.throw("Install clearing closing guard")
     # This first version accepts two physical cash modes only.
-    if set(configured) - set((clearing_mode,)) != set(("Cash USD", "Cash KHR")):
-        frappe.throw("Clearing shift pilot requires Cash USD and Cash KHR only")
     accounts = {clearing_mode: clearing_account}
     for mode in ("Cash USD", "Cash KHR"):
         mop = frappe.get_doc("Mode of Payment", mode)
@@ -79,28 +89,13 @@ if action == "open":
         "posting_date": frappe.utils.today(),
         "period_start_date": frappe.utils.now_datetime()
     })
-    rate = 1
-    native = {}
-    if clearing_enabled:
-        rate = frappe.utils.flt(frappe.call("erpnext.setup.utils.get_exchange_rate",
-            from_currency="USD", to_currency="KHR", transaction_date=frappe.utils.today(), args="for_selling"))
-        if not (rate > 0):
-            frappe.throw("Valid opening exchange rate required")
     for mode in modes:
         if not isinstance(amounts.get(mode), (int, float)) or isinstance(amounts.get(mode), bool):
             frappe.throw("Invalid opening amount")
         value = frappe.utils.flt(amounts.get(mode))
         if not (0 <= value <= 1000000000000) or amounts.get(mode) is None:
             frappe.throw("Invalid opening amount")
-        if clearing_enabled:
-            digits = 0 if mode == "Cash KHR" else 2
-            if value != frappe.utils.flt(value, digits):
-                frappe.throw("Invalid opening currency precision")
-            native[mode] = value
-            value = frappe.utils.flt(value / rate if mode == "Cash KHR" else value, 2)
         opening.append("balance_details", {"mode_of_payment": mode, "opening_amount": value})
-    if clearing_enabled:
-        opening.custom_bcn_cash_snapshot = json.dumps({"version": 1, "usd_to_khr": rate, "native": native, "accounts": accounts})
     opening.insert()
     opening.submit()
     frappe.response["message"] = {"name": opening.name, "status": opening.status}
