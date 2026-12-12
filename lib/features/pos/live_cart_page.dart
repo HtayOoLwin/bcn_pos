@@ -17,6 +17,7 @@ import 'pos_dialogs.dart';
 import 'shift_dialog.dart';
 import 'live_payment_dialog.dart';
 import 'live_payment_service.dart';
+import 'live_hold_service.dart';
 import 'package:uuid/uuid.dart';
 
 class LiveCartPage extends StatefulWidget {
@@ -141,6 +142,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
     _loadDefaultCustomer();
     _loadExchange();
     _refreshPendingPayment();
+    _loadHeldSales();
     _query.addListener(_updateSuggestions);
     _syncCatalog();
     if (widget.setup.customer.trim().isEmpty) {
@@ -157,7 +159,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
     try {
       final customer = await _customerService.getDefault(widget.setup.customer);
       if (mounted && customer != null && customer.code.trim().isNotEmpty &&
-          _customer.code == widget.setup.customer) {
+          _recalledId == null && _customer.code == widget.setup.customer) {
         setState(() => _customer = customer);
         _schedulePreview(immediate: true, silent: true);
       }
@@ -251,6 +253,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
         _preview = null;
       }
       if (_cart.isEmpty) {
+        _recalledId = null;
         _lastDiscount = null;
         _lastTax = null;
       }
@@ -453,6 +456,143 @@ class _LiveCartPageState extends State<LiveCartPage> {
     _restoreScanFocus();
   }
 
+  late final _holdService = LiveHoldService(widget.session, widget.setup);
+  List<HeldSale> _held = [];
+  bool _holdsReady = false;
+  String? _recalledId;
+  bool get _canHold => !_busy && _holdsReady && !_paymentChecking &&
+      !_hasPendingPayment && _cart.isNotEmpty;
+  bool get _canRecall => !_busy && _holdsReady && !_paymentChecking &&
+      !_hasPendingPayment && _cart.isEmpty && _held.isNotEmpty;
+
+  Future<void> _loadHeldSales() async {
+    try {
+      final sales = await _holdService.load();
+      if (mounted) setState(() { _held = sales; _holdsReady = true; });
+    } catch (error) {
+      _showSearchError('Cannot read held sales. Do not clear application data.');
+      debugPrint('Held sales: $error');
+    }
+  }
+
+  Future<void> _holdSale() async {
+    if (!_canHold) return;
+    if (_customer.code.trim().isEmpty) {
+      _showSearchError('Select a customer before holding a sale.');
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      final id = _recalledId ?? const Uuid().v4();
+      final sale = HeldSale(id: id, created: DateTime.now().toIso8601String(),
+        customer: _customer, lines: List.of(_cart), total: _displayTotal.toString());
+      final next = [sale, ..._held.where((s) => s.id != id)];
+      await _holdService.save(next);
+      if (!mounted) return;
+      setState(() {
+        _held = next;
+        _recalledId = null;
+        _cart.clear();
+        _selected = -1;
+        _page = 0;
+        _query.clear();
+        _suggestions = [];
+      });
+      _schedulePreview();
+      _showSearchError('Sale held on this device.');
+    } catch (error) {
+      _showSearchError('Could not save sale. Cart retained.');
+      debugPrint('Hold sale: $error');
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+        _restoreScanFocus();
+      }
+    }
+  }
+
+  Future<void> _recallSale() async {
+    if (_busy || !_holdsReady || _paymentLocked()) return;
+    if (_cart.isNotEmpty) {
+      _showSearchError('Hold or complete the current sale before recalling another.');
+      return;
+    }
+    if (_held.isEmpty) return;
+    setState(() => _busy = true);
+    try {
+      final sale = await showDialog<HeldSale>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('Recall Sale (${_held.length})'),
+          content: SizedBox(width: 600, height: 360, child: ListView.separated(
+            itemCount: _held.length,
+            separatorBuilder: (_, _) => const Divider(height: 1),
+            itemBuilder: (_, i) {
+              final s = _held[i];
+              final date = DateTime.tryParse(s.created);
+              return ListTile(
+                title: Text(s.customer.name),
+                subtitle: Text('${date == null ? s.created : DateFormat('dd/MM/yyyy HH:mm').format(date)} · ${s.lines.length} lines · ${s.lines.fold<int>(0, (n, row) => n + row.qty)} qty'),
+                trailing: Text(_money(s.total, widget.setup.currency)),
+                onTap: () => Navigator.pop(ctx, s),
+              );
+            },
+          )),
+          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel'))],
+        ),
+      );
+      if (!mounted || sale == null) return;
+      if (sale.lines.any((row) => !_canAdd(row.item))) {
+        _showSearchError('Held sale contains incompatible item prices.');
+        return;
+      }
+      // A previously confirmed payment must never be recalled for a second sale.
+      final status = await widget.session.client.post<Map<String, dynamic>>(
+        'api/method/bcn_pos_complete_payment',
+        data: {'action': 'status', 'request_id': sale.id, 'pos_profile': widget.setup.profile},
+        options: Options(contentType: Headers.jsonContentType),
+      );
+      if (!mounted) return;
+      final result = status.data?['message'];
+      if (result is! Map || result['request_id'] != sale.id) {
+        throw const FormatException('Unverified held sale status');
+      }
+      if (result['status'] == 'Submitted') {
+        await _removeHeldSale(sale.id);
+        _showSearchError('This sale was already paid: ${result['name']}');
+        return;
+      }
+      if (result['status'] != 'Missing') {
+        _showSearchError('Existing invoice requires administrator review.');
+        return;
+      }
+      setState(() {
+        _recalledId = sale.id;
+        _customer = sale.customer;
+        _cart.addAll(sale.lines);
+        _page = 0;
+        _selected = 0;
+        _query.clear();
+        _suggestions = [];
+      });
+      _schedulePreview(immediate: true);
+    } catch (error) {
+      _showSearchError('Recall failed. Saved sale retained. Check connection.');
+      debugPrint('Recall sale: $error');
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+        _restoreScanFocus();
+      }
+    }
+  }
+
+  Future<void> _removeHeldSale(String id) async {
+    final next = _held.where((sale) => sale.id != id).toList();
+    await _holdService.save(next);
+    if (mounted) setState(() => _held = next);
+  }
+
   late final _paymentService = LivePaymentService(widget.session, widget.setup.profile);
   bool _paymentChecking = true;
   bool _hasPendingPayment = false;
@@ -491,7 +631,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
   }
 
   bool get _canPay => !_busy && !_paymentChecking &&
-      (_hasPendingPayment || (_cart.isNotEmpty &&
+      (_hasPendingPayment || (_holdsReady && _cart.isNotEmpty &&
         !_previewLoading && _previewError == null && _preview != null &&
         _customer.code.trim().isNotEmpty && widget.setup.openingEntry != null &&
         widget.setup.payments.isNotEmpty));
@@ -511,6 +651,16 @@ class _LiveCartPageState extends State<LiveCartPage> {
     if (clearCart) {
       _schedulePreview();
     }
+    final paidId = receipt['request_id'];
+    if (paidId is String && _holdsReady && _held.any((sale) => sale.id == paidId)) {
+      try {
+        await _removeHeldSale(paidId);
+      } catch (error) {
+        _showSearchError('Paid sale retained locally; recall will check server status.');
+      }
+    }
+    if (clearCart) _recalledId = null;
+    if (!mounted) return;
     final name = receipt['name'];
     _showSearchError('Payment submitted: $name');
     try {
@@ -577,7 +727,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
       }
       final preview = _preview;
       if (preview == null || _cart.isEmpty || _previewLoading) return;
-      final requestId = const Uuid().v4();
+      final requestId = _recalledId ?? const Uuid().v4();
       final items = jsonEncode(_cart.map((row) => {
         'item_code': row.item.code,
         'uom': row.item.uom,
@@ -655,7 +805,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
   Future<void> _closeShift() async {
     if (_busy || widget.setup.openingEntry == null || _paymentLocked()) return;
     if (_cart.isNotEmpty) {
-      _showSearchError('Clear or complete the unsaved cart before closing the shift.');
+      _showSearchError('Hold or complete the unsaved cart before closing the shift.');
       return;
     }
     setState(() => _busy = true);
@@ -849,10 +999,10 @@ class _LiveCartPageState extends State<LiveCartPage> {
                   child: const FittedBox(fit: BoxFit.scaleDown, child: Text('PAYMENT (F8)', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)))),
               ),
               const SizedBox(height: 6),
-              const Row(children: [
-                Expanded(child: OutlinedButton(onPressed: null, child: FittedBox(fit: BoxFit.scaleDown, child: Text('Hold Sale')))),
-                SizedBox(width: 8),
-                Expanded(child: OutlinedButton(onPressed: null, child: FittedBox(fit: BoxFit.scaleDown, child: Text('Recall Sale (0)')))),
+              Row(children: [
+                Expanded(child: OutlinedButton(onPressed: _canHold ? _holdSale : null, child: const FittedBox(fit: BoxFit.scaleDown, child: Text('Hold Sale')))),
+                const SizedBox(width: 8),
+                Expanded(child: OutlinedButton(onPressed: _canRecall ? _recallSale : null, child: FittedBox(fit: BoxFit.scaleDown, child: Text('Recall Sale (${_held.length})')))),
               ]),
             ],
           ),
@@ -867,13 +1017,15 @@ class _LiveCartPageState extends State<LiveCartPage> {
     final actions = <(String, VoidCallback?)>[
       ('F2 Search', _busy ? null : _search),
       ('F3 Qty', _busy || _selected < 0 ? null : _editQuantity),
-      ('F4 Hold', null), ('F5 Recall', null), ('F6 Customer', _busy ? null : _chooseCustomer),
+      ('F4 Hold', _canHold ? _holdSale : null), ('F5 Recall', _canRecall ? _recallSale : null), ('F6 Customer', _busy ? null : _chooseCustomer),
       ('F7 Discount', null), ('F9 History', null), ('F10 Reprint', _busy || _lastReceipt == null ? null : _reprintLast),
     ];
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.f2): () { if (!_busy || _searching) _search(); },
         const SingleActivator(LogicalKeyboardKey.f3): _editQuantity,
+        const SingleActivator(LogicalKeyboardKey.f4): _holdSale,
+        const SingleActivator(LogicalKeyboardKey.f5): _recallSale,
         const SingleActivator(LogicalKeyboardKey.f6): _chooseCustomer,
         const SingleActivator(LogicalKeyboardKey.f8): _openPayment,
         const SingleActivator(LogicalKeyboardKey.f10): _reprintLast,
