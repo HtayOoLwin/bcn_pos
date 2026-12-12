@@ -128,32 +128,60 @@ else:
     if base_total != frappe.utils.flt(total * conversion, 2) or base_total != frappe.utils.flt(total if currency == "USD" else total / rate, 2):
         frappe.throw("Invoice base total differs from cash exchange calculation")
 
-    mode = "Cash " + currency
-    account_name = None
+    modes = []
+    mode_details = {}
+    for row in profile.payments:
+        mode_name = row.mode_of_payment
+        if mode_name == "BCN POS Clearing" or mode_name in modes:
+            continue
+        modes.append(mode_name)
+        mode_details[mode_name] = {"enabled": False, "currency": currency, "type": "", "reason": "Missing valid payment account"}
     for payment in invoice.payments:
-        if payment.mode_of_payment == mode and payment.type == "Cash":
-            account_name = payment.account
-    if not account_name:
-        frappe.throw("Configure " + mode + " in POS Profile")
-    account = frappe.db.get_value("Account", account_name, ["company", "account_currency", "root_type", "account_type", "is_group", "disabled"], as_dict=True)
-    if not account or account.company != profile.company or account.account_currency != currency or account.root_type != "Asset" or account.is_group or account.disabled:
-        frappe.throw("Invalid cash account for " + mode)
+        mode_name = payment.mode_of_payment
+        if mode_name not in mode_details:
+            continue
+        account = frappe.db.get_value("Account", payment.account, ["company", "account_currency", "root_type", "is_group", "disabled"], as_dict=True) if payment.account else None
+        info = mode_details[mode_name]
+        info["type"] = payment.type or ""
+        info["account"] = payment.account
+        if account:
+            info["currency"] = account.account_currency
+        if not account or account.company != profile.company or account.root_type != "Asset" or account.is_group or account.disabled:
+            continue
+        if payment.type == "Phone":
+            info["reason"] = "Requires payment provider confirmation"
+            continue
+        if account.account_currency != currency:
+            info["reason"] = "Payment account currency differs from invoice currency"
+            continue
+        info["enabled"] = True
+        info["reason"] = ""
+    if not modes:
+        frappe.throw("No payment methods configured in POS Profile")
 
     if action == "quote":
         frappe.response["message"] = {"status": "Ready", "request_id": request_id, "currency": currency,
-            "payable": total, "base_payable": base_total, "usd_to_khr": rate, "modes": [mode]}
+            "payable": total, "base_payable": base_total, "usd_to_khr": rate, "modes": modes, "mode_details": mode_details}
     else:
         if frappe.utils.flt(frappe.form_dict.get("expected_total")) != total or frappe.form_dict.get("expected_currency") != currency or frappe.utils.flt(frappe.form_dict.get("expected_rate")) != rate:
             frappe.throw("Invoice amount, currency or exchange rate changed. Reopen Payment.")
         tenders = frappe.form_dict.get("tenders") or "{}"
         if isinstance(tenders, str):
             tenders = json.loads(tenders)
-        if not isinstance(tenders, dict) or set(tenders.keys()) != set((mode,)):
-            frappe.throw("Payment must match customer invoice currency")
+        if not isinstance(tenders, dict) or len(tenders) != 1:
+            frappe.throw("Select exactly one payment method")
+        mode = list(tenders.keys())[0]
+        info = mode_details.get(mode)
+        if not info or not info["enabled"]:
+            frappe.throw(info["reason"] if info else "Payment method not configured in POS Profile")
+        account_name = info["account"]
+        payment_type = info["type"]
         received = tenders[mode]
         if not isinstance(received, (int, float)) or isinstance(received, bool) or not (total <= received <= 1000000000000) or received != frappe.utils.flt(received, precision):
             frappe.throw("Invalid or insufficient tender")
         excess = frappe.utils.flt(received - total, precision)
+        if payment_type != "Cash" and excess:
+            frappe.throw("Non-cash payments must equal the invoice total")
         change_currency = frappe.form_dict.get("change_currency") or currency
         if change_currency not in ("USD", "KHR"):
             frappe.throw("Invalid change currency")
@@ -181,7 +209,7 @@ else:
         # Post only net sale value to same-currency cash account.
         # Actual received and change are audit details, not automatic FX GL.
         invoice.set("payments", [])
-        invoice.append("payments", {"mode_of_payment": mode, "account": account_name, "type": "Cash", "amount": total})
+        invoice.append("payments", {"mode_of_payment": mode, "account": account_name, "type": payment_type, "amount": total})
         details = {"strategy": "bcn_same_currency_v1", "request_id": request_id,
             "opening_entry": opening.name, "invoice_currency": currency, "invoice_payable": total,
             "base_payable": base_total, "received": received, "mode_of_payment": mode, "account": account_name,
@@ -199,7 +227,11 @@ else:
         invoice.insert()
         if invoice.currency != currency or frappe.utils.flt(invoice.conversion_rate) != conversion or frappe.utils.flt(invoice.rounded_total or invoice.grand_total) != total or frappe.utils.flt(invoice.paid_amount, precision) != total or frappe.utils.flt(invoice.base_paid_amount, 2) != base_total or invoice.change_amount:
             frappe.throw("Invoice changed during validation")
+        if len(invoice.payments) != 1 or invoice.payments[0].mode_of_payment != mode or invoice.payments[0].account != account_name:
+            frappe.throw("Payment account changed during validation")
         invoice.submit()
+        if len(invoice.payments) != 1 or invoice.payments[0].mode_of_payment != mode or invoice.payments[0].account != account_name:
+            frappe.throw("Payment account changed during submit")
         if invoice.docstatus != 1 or invoice.currency != currency or frappe.utils.flt(invoice.paid_amount, precision) != total or frappe.utils.flt(invoice.base_paid_amount, 2) != base_total or invoice.change_amount or invoice.outstanding_amount:
             frappe.throw("Invoice payment validation failed")
         frappe.response["message"] = {"status": "Submitted", "name": invoice.name,
