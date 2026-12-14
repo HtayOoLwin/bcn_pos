@@ -27,7 +27,7 @@ class PosHeader extends StatelessWidget {
   Widget build(BuildContext context) => Container(
     height: 88,
     color: red,
-    padding: const EdgeInsets.symmetric(horizontal: 22),
+    padding: const EdgeInsets.fromLTRB(22, 0, 8, 0),
     child: Row(
       children: [
         const Icon(Icons.shopping_cart, color: Colors.white, size: 40),
@@ -121,8 +121,9 @@ class PosHeader extends StatelessWidget {
                 style: const TextStyle(color: Colors.white70, fontSize: 12))),
           ],
         )),
-        if (showCloseShift || onCloseShift != null) ...[
+        if (showCloseShift || onCloseShift != null || showExit || onExit != null)
           const SizedBox(width: 8),
+        if (showCloseShift || onCloseShift != null) ...[
           FilledButton.icon(
             onPressed: onCloseShift,
             icon: const Icon(Icons.lock_clock, size: 18),
@@ -140,7 +141,7 @@ class PosHeader extends StatelessWidget {
           ),
         ],
         if (showExit || onExit != null) ...[
-          const SizedBox(width: 12),
+          if (showCloseShift || onCloseShift != null) const SizedBox(width: 8),
           FilledButton.icon(
             onPressed: onExit,
             icon: const Icon(Icons.logout, size: 18),
