@@ -10,7 +10,7 @@ class LivePaymentDialog extends StatefulWidget {
     super.key, required this.customer, required this.currency,
     this.customerCurrency,
     required this.total, required this.modes, required this.exchange,
-    required this.modeDetails,
+    required this.modeDetails, this.previousTender,
   });
 
   final String customer, currency;
@@ -20,6 +20,7 @@ class LivePaymentDialog extends StatefulWidget {
   final List<String> modes;
   final Map<String, dynamic> modeDetails;
   final LiveExchange? exchange;
+  final Map<String, dynamic>? previousTender;
 
   @override
   State<LivePaymentDialog> createState() => _LivePaymentDialogState();
@@ -93,6 +94,21 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
   @override
   void initState() {
     super.initState();
+    final previous = widget.previousTender;
+    final tenders = previous?['tenders'];
+    if (previous?['change_currency'] == widget.currency && tenders is Map && tenders.length == 1) {
+      final mode = tenders.keys.first.toString();
+      if (_inputs.containsKey(mode) && _enabled(mode)) {
+        _selectedMode = mode;
+        if (_cash(mode)) {
+          final amount = Decimal.tryParse(tenders.values.first.toString());
+          if (amount != null && amount >= Decimal.zero) {
+            _inputs[mode]!.text = amount.toString();
+          }
+        }
+        _remark.text = previous?['remark']?.toString() ?? '';
+      }
+    }
     if (_enabled(_selectedMode) && !_cash(_selectedMode)) {
       _inputs[_selectedMode]!.text = widget.total.toString();
     }
