@@ -464,6 +464,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
           term: term,
           initial: rows,
           canAdd: _canAdd,
+          exchange: _exchange,
         ),
       );
     }
@@ -1095,7 +1096,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
             child: Column(children: [
               Row(children: [
                 Expanded(flex: 7, child: SearchBarBox(controller: _query, focus: _focus,
-                  hint: 'Scan Barcode / Item Code / Name', icon: Icons.qr_code_scanner,
+                  hint: 'Scan Barcode / Item Code / Name', icon: Icons.qr_code_scanner, barcode: true,
                   button: 'Search', onSearch: (!_busy || _searching) ? _search : null, primary: true)),
                 const SizedBox(width: 15),
                 Expanded(flex: 3, child: SearchBarBox(controller: _customerQuery,
@@ -1193,11 +1194,12 @@ class _LiveCartPageState extends State<LiveCartPage> {
 
 class _ItemResults extends StatefulWidget {
   const _ItemResults({required this.catalog, required this.term,
-    required this.initial, required this.canAdd});
+    required this.initial, required this.canAdd, this.exchange});
   final LiveCatalog catalog;
   final String term;
   final List<LiveItem> initial;
   final bool Function(LiveItem) canAdd;
+  final LiveExchange? exchange;
 
   @override
   State<_ItemResults> createState() => _ItemResultsState();
@@ -1205,16 +1207,46 @@ class _ItemResults extends StatefulWidget {
 
 class _ItemResultsState extends State<_ItemResults> {
   late List<LiveItem> _rows = widget.initial;
+  late final _search = TextEditingController(text: widget.term);
+  final _searchFocus = FocusNode();
+  final _listFocus = FocusNode();
+  final _scroll = ScrollController();
+  late String _term = widget.term;
   int _offset = 0;
+  int _selected = -1;
   bool _busy = false;
   String? _error;
+  static const _rowHeight = 74.0;
 
-  Future<void> _page(int offset) async {
+  @override
+  void initState() {
+    super.initState();
+    _selected = _rows.indexWhere(widget.canAdd);
+  }
+
+  @override
+  void dispose() {
+    _search.dispose();
+    _searchFocus.dispose();
+    _listFocus.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  Future<void> _page(int offset, {String? term}) async {
+    if (_busy) return;
+    final query = term ?? _term;
     setState(() { _busy = true; _error = null; });
     try {
-      final rows = await widget.catalog.search(widget.term, offset: offset);
+      final rows = await widget.catalog.search(query, offset: offset);
       if (!mounted) return;
-      setState(() { _rows = rows; _offset = offset; });
+      setState(() {
+        _rows = rows;
+        _offset = offset;
+        _term = query;
+        _selected = rows.indexWhere(widget.canAdd);
+      });
+      if (_scroll.hasClients) _scroll.jumpTo(0);
     } catch (error) {
       if (mounted) setState(() => _error = LiveCatalog.describe(error));
     } finally {
@@ -1222,30 +1254,201 @@ class _ItemResultsState extends State<_ItemResults> {
     }
   }
 
+  void _submitSearch() => _page(0, term: _search.text.trim());
+
+  void _addSelected() {
+    if (_busy || _selected < 0 || _selected >= _rows.length ||
+        !widget.canAdd(_rows[_selected])) return;
+    Navigator.pop(context, _rows[_selected]);
+  }
+
+  void _move(int delta) {
+    if (_busy || _rows.isEmpty) return;
+    var next = _selected < 0 ? (delta > 0 ? 0 : _rows.length - 1) : _selected + delta;
+    while (next >= 0 && next < _rows.length && !widget.canAdd(_rows[next])) {
+      next += delta;
+    }
+    if (next < 0 || next >= _rows.length) return;
+    setState(() => _selected = next);
+    _listFocus.requestFocus();
+    if (_scroll.hasClients) {
+      final top = next * _rowHeight;
+      final bottom = top + _rowHeight;
+      final position = _scroll.position;
+      if (top < position.pixels || bottom > position.pixels + position.viewportDimension) {
+        final target = top < position.pixels ? top : bottom - position.viewportDimension;
+        _scroll.jumpTo(target.clamp(0.0, position.maxScrollExtent).toDouble());
+      }
+    }
+  }
+
+  String? _otherPrice(LiveItem item) {
+    final rate = item.rate;
+    final exchange = widget.exchange;
+    if (exchange == null || rate == null || !rate.isFinite ||
+        !LiveExchange.supports(item.currency)) return null;
+    final other = item.currency == 'USD' ? 'KHR' : 'USD';
+    final converted = exchange.convert(Decimal.parse(rate.toString()), item.currency, other);
+    return converted == null ? null : _money(converted, other);
+  }
+
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: Text(widget.term.isEmpty ? 'Items' : 'Search: ${widget.term}'),
-    content: SizedBox(width: 700, height: 360, child: Column(children: [
-      if (_error != null) Text(_error!, style: const TextStyle(color: red)),
-      Expanded(child: _rows.isEmpty ? const Center(child: Text('No items found'))
-        : ListView.builder(itemCount: _rows.length, itemBuilder: (context, i) {
-          final item = _rows[i];
-          final enabled = widget.canAdd(item);
-          return ListTile(
-            enabled: enabled && !_busy,
-            title: Text(item.name),
-            subtitle: Text('${item.code} | ${item.uom} | Stock: ${item.stock ?? "Unknown"}${enabled ? "" : " | Missing or incompatible price"}'),
-            trailing: Text(_money(item.rate, item.currency)),
-            onTap: enabled && !_busy ? () => Navigator.pop(context, item) : null,
-          );
-        })),
-    ])),
-    actions: [
-      TextButton(onPressed: _busy || _offset == 0 ? null : () => _page(_offset - LiveCatalog.pageSize), child: const Text('Previous')),
-      TextButton(onPressed: _busy || _rows.length < LiveCatalog.pageSize ? null : () => _page(_offset + LiveCatalog.pageSize), child: const Text('Next')),
-      TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-    ],
-  );
+  Widget build(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.arrowDown): () => _move(1),
+        const SingleActivator(LogicalKeyboardKey.arrowUp): () => _move(-1),
+        const SingleActivator(LogicalKeyboardKey.escape): () { if (!_busy) Navigator.pop(context); },
+      },
+      child: Dialog(
+        clipBehavior: Clip.antiAlias,
+        insetPadding: const EdgeInsets.all(24),
+        child: SizedBox(
+          width: (size.width - 48).clamp(280.0, 940.0).toDouble(),
+          height: (size.height - 48).clamp(300.0, 600.0).toDouble(),
+          child: Column(children: [
+            Container(
+              color: red,
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+              child: Row(children: [
+                const PremiumBarcodeIcon(size: 32),
+                const SizedBox(width: 12),
+                const Expanded(child: Text('Select Item', style: TextStyle(
+                  color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold))),
+                IconButton(onPressed: _busy ? null : () => Navigator.pop(context),
+                  icon: const Icon(Icons.close, color: Colors.white)),
+              ]),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Row(children: [
+                Expanded(child: TextField(
+                  controller: _search, focusNode: _searchFocus,
+                  enabled: !_busy,
+                  onSubmitted: (_) => _submitSearch(),
+                  decoration: InputDecoration(
+                    hintText: 'Barcode / Item Code / Name',
+                    prefixIcon: const Padding(padding: EdgeInsets.all(8), child: PremiumBarcodeIcon(size: 28)),
+                    suffixIcon: IconButton(onPressed: _busy ? null : () {
+                      _search.clear();
+                      _searchFocus.requestFocus();
+                    }, icon: const Icon(Icons.clear)),
+                  ),
+                )),
+                const SizedBox(width: 10),
+                FilledButton.icon(onPressed: _busy ? null : _submitSearch,
+                  icon: const Icon(Icons.search), label: const Text('Search')),
+              ]),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              child: Row(children: [
+                Expanded(child: Text(_rows.isEmpty ? 'No items on this page' :
+                  'Items ${_offset + 1}–${_offset + _rows.length}', style: const TextStyle(color: muted))),
+                if (_busy) const Text('Searching…', style: TextStyle(color: muted)),
+                if (widget.exchange != null) const Text('USD / KHR', style: TextStyle(color: muted)),
+              ]),
+            ),
+            if (_error != null) Padding(padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Text(_error!, style: const TextStyle(color: red))),
+            Container(
+              color: const Color(0xffe9edf0),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              child: const Row(children: [
+                Expanded(flex: 5, child: Text('ITEM DESCRIPTION', style: TextStyle(fontWeight: FontWeight.bold))),
+                Expanded(flex: 2, child: Text('UOM', style: TextStyle(fontWeight: FontWeight.bold))),
+                Expanded(flex: 2, child: Text('PRICE', textAlign: TextAlign.right, style: TextStyle(fontWeight: FontWeight.bold))),
+                SizedBox(width: 36),
+              ]),
+            ),
+            Expanded(child: Focus(
+              focusNode: _listFocus,
+              autofocus: true,
+              onKeyEvent: (_, event) {
+                if (event is KeyDownEvent && (event.logicalKey == LogicalKeyboardKey.enter ||
+                    event.logicalKey == LogicalKeyboardKey.numpadEnter)) {
+                  _addSelected();
+                  return KeyEventResult.handled;
+                }
+                return KeyEventResult.ignored;
+              },
+              child: _rows.isEmpty ? const Center(child: Text('No items found')) :
+                ListView.builder(controller: _scroll, itemExtent: _rowHeight,
+                  itemCount: _rows.length, itemBuilder: (context, i) {
+                    final item = _rows[i];
+                    final enabled = widget.canAdd(item) && !_busy;
+                    final selected = _selected == i;
+                    final secondary = _otherPrice(item);
+                    return Material(
+                      color: selected ? const Color(0xffe5f5eb) : Colors.white,
+                      child: InkWell(
+                        onTap: enabled ? () {
+                          setState(() => _selected = i);
+                          _listFocus.requestFocus();
+                        } : null,
+                        onDoubleTap: enabled ? () {
+                          Navigator.pop(context, item);
+                        } : null,
+                        child: Container(
+                          decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: line))),
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                          child: Row(children: [
+                            Expanded(flex: 5, child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontWeight: FontWeight.w600, color: enabled ? Colors.black87 : muted)),
+                                Text(item.code, maxLines: 1, overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 12, color: muted)),
+                                Text(!widget.canAdd(item) ? 'Missing or incompatible price' :
+                                  (item.barcode.isEmpty ? 'Stock: ${item.stock ?? "Unknown"}' : item.barcode),
+                                  maxLines: 1, overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 11, color: muted)),
+                              ],
+                            )),
+                            Expanded(flex: 2, child: Text(item.uom, overflow: TextOverflow.ellipsis)),
+                            Expanded(flex: 2, child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                Text(_money(item.rate, item.currency), maxLines: 1, overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(color: green, fontWeight: FontWeight.bold)),
+                                if (secondary != null) Text(secondary, maxLines: 1, overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(color: muted, fontSize: 12)),
+                              ],
+                            )),
+                            SizedBox(width: 36, child: Icon(selected ? Icons.check_circle : Icons.radio_button_unchecked,
+                              color: selected ? green : muted, size: 20)),
+                          ]),
+                        ),
+                      ),
+                    );
+                  }),
+            )),
+            const Divider(height: 1),
+            Padding(padding: const EdgeInsets.all(12), child: Row(children: [
+              IconButton(tooltip: 'Previous', onPressed: _busy || _offset == 0 ? null :
+                () => _page(_offset - LiveCatalog.pageSize), icon: const Icon(Icons.chevron_left)),
+              Text('Page ${_offset ~/ LiveCatalog.pageSize + 1}'),
+              IconButton(tooltip: 'Next', onPressed: _busy || _rows.length < LiveCatalog.pageSize ? null :
+                () => _page(_offset + LiveCatalog.pageSize), icon: const Icon(Icons.chevron_right)),
+              const Expanded(child: Text('↑ ↓ Select · Enter Add', textAlign: TextAlign.center,
+                style: TextStyle(color: muted, fontSize: 12))),
+              TextButton(onPressed: _busy ? null : () => Navigator.pop(context), child: const Text('Cancel')),
+              const SizedBox(width: 8),
+              FilledButton.icon(
+                style: FilledButton.styleFrom(backgroundColor: green),
+                onPressed: _busy || _selected < 0 || _selected >= _rows.length ||
+                  !widget.canAdd(_rows[_selected]) ? null : _addSelected,
+                icon: const Icon(Icons.add_shopping_cart), label: const Text('Add Item')),
+            ])),
+          ]),
+        ),
+      ),
+    );
+  }
 }
 
 String _symbol(String currency) => switch (currency) {
