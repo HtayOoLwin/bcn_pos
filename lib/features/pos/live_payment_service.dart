@@ -96,6 +96,9 @@ class LivePaymentService {
     }
   }
 
+  Future<Map<String, dynamic>> checkStatus(Map<String, dynamic> payload) =>
+      _request(payload, 'status');
+
   Future<Map<String, dynamic>> resume(Map<String, dynamic> payload) async {
     final status = await _request(payload, 'status');
     if (status['status'] == 'Submitted') return _accepted(status);
