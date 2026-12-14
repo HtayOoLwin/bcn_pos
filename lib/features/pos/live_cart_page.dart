@@ -1117,9 +1117,9 @@ class _LiveCartPageState extends State<LiveCartPage> {
               ),
               const SizedBox(height: 6),
               Row(children: [
-                Expanded(child: OutlinedButton(onPressed: _canHold ? _holdSale : null, child: const FittedBox(fit: BoxFit.scaleDown, child: Text('Hold Sale')))),
+                Expanded(child: OutlinedButton(onPressed: _canHold ? _holdSale : null, child: const FittedBox(fit: BoxFit.scaleDown, child: Text('Hold')))),
                 const SizedBox(width: 8),
-                Expanded(child: OutlinedButton(onPressed: _canRecall ? _recallSale : null, child: FittedBox(fit: BoxFit.scaleDown, child: Text('Recall Sale (${_held.length})')))),
+                Expanded(child: OutlinedButton(onPressed: _canRecall ? _recallSale : null, child: FittedBox(fit: BoxFit.scaleDown, child: Text('Recall (${_held.length})')))),
               ]),
             ],
           ),
