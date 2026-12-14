@@ -42,7 +42,12 @@ class _LiveCartPageState extends State<LiveCartPage> {
 
   bool _syncing = false;
   String _syncLabel = 'Preparing local catalog';
-  List<LiveItem> _suggestions = [];
+  final _suggestions = ValueNotifier<List<LiveItem>>([]);
+  Timer? _suggestionTimer;
+  int _suggestionRevision = 0;
+  String? _lastSuggestionTerm;
+  bool _suggestionRunning = false;
+  String? _queuedSuggestion;
 
   Future<void> _syncCatalog({bool force = false}) async {
     if (_syncing) return;
@@ -62,10 +67,51 @@ class _LiveCartPageState extends State<LiveCartPage> {
     }
   }
 
+  void _clearSuggestions() {
+    _suggestionTimer?.cancel();
+    _suggestionRevision++;
+    _queuedSuggestion = null;
+    _lastSuggestionTerm = null;
+    if (_suggestions.value.isNotEmpty) _suggestions.value = [];
+  }
+
   void _updateSuggestions() {
-    if (!mounted || _busy) return;
+    if (!mounted) return;
     final term = _query.text.trim();
-    setState(() => _suggestions = term.length < 2 ? [] : _catalog.suggestions(term));
+    // TextEditingController also notifies on caret/selection changes.
+    if (_lastSuggestionTerm == term) return;
+    _clearSuggestions();
+    _lastSuggestionTerm = term;
+    if (_busy || term.length < 2) return;
+    _suggestionTimer = Timer(const Duration(milliseconds: 150), () {
+      _queuedSuggestion = term;
+      _runSuggestions();
+    });
+  }
+
+  Future<void> _runSuggestions() async {
+    if (_suggestionRunning) return;
+    _suggestionRunning = true;
+    try {
+      while (mounted && _queuedSuggestion != null) {
+        final term = _queuedSuggestion!;
+        _queuedSuggestion = null;
+        final revision = _suggestionRevision;
+        if (_busy || _query.text.trim() != term) continue;
+        try {
+          final rows = await _catalog.suggestions(term);
+          if (mounted && !_busy && revision == _suggestionRevision &&
+              _query.text.trim() == term) {
+            _suggestions.value = rows;
+          }
+        } catch (error) {
+          debugPrint('Local item suggestions: $error');
+          // Exact search / online fallback remains available via Enter.
+        }
+      }
+    } finally {
+      _suggestionRunning = false;
+    }
   }
 
   LiveExchange? _exchange;
@@ -206,6 +252,10 @@ class _LiveCartPageState extends State<LiveCartPage> {
     _previewTimer?.cancel();
     _previewRevision++;
     _query.removeListener(_updateSuggestions);
+    _suggestionTimer?.cancel();
+    _suggestionRevision++;
+    _queuedSuggestion = null;
+    _suggestions.dispose();
     _catalog.local.close();
     _query.dispose();
     _focus.dispose();
@@ -348,7 +398,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
     final term = _query.text.trim();
     if (_searching && term.isEmpty) return;
     _query.clear();
-    if (_suggestions.isNotEmpty) setState(() => _suggestions = []);
+    _clearSuggestions();
     _pendingScans.add(term);
     _focus.requestFocus();
     if (_searching) return;
@@ -498,7 +548,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
         _selected = -1;
         _page = 0;
         _query.clear();
-        _suggestions = [];
+        _clearSuggestions();
       });
       _schedulePreview();
       _showSearchError('Sale held on this device.');
@@ -564,7 +614,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
         _page = 0;
         _selected = 0;
         _query.clear();
-        _suggestions = [];
+        _clearSuggestions();
       });
       _schedulePreview(immediate: true);
     } catch (error) {
@@ -636,7 +686,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
         _selected = -1;
         _page = 0;
         _query.clear();
-        _suggestions = [];
+        _clearSuggestions();
       }
     });
     if (clearCart) {
@@ -1047,9 +1097,6 @@ class _LiveCartPageState extends State<LiveCartPage> {
                 builder: (context, area) {
                   final dropdownWidth = ((area.maxWidth - 15) * 0.7)
                       .clamp(0.0, area.maxWidth).toDouble();
-                  final dropdownHeight = (_suggestions.length * 60.0)
-                      .clamp(0.0, area.maxHeight < 300 ? area.maxHeight : 300.0)
-                      .toDouble();
                   return Stack(
                     fit: StackFit.expand,
                     children: [
@@ -1060,11 +1107,19 @@ class _LiveCartPageState extends State<LiveCartPage> {
                       ]),
                       // Float over the cart only. Suggestions never consume
                       // layout height or resize the cart/payment panels.
-                      if (!_busy && _suggestions.isNotEmpty && dropdownHeight > 0 && dropdownWidth > 0)
-                        Positioned(
-                          top: 0,
-                          left: 0,
-                          width: dropdownWidth,
+                      Positioned(
+                        top: 0,
+                        left: 0,
+                        width: dropdownWidth,
+                        child: ValueListenableBuilder<List<LiveItem>>(
+                          valueListenable: _suggestions,
+                          builder: (context, suggestions, _) {
+                            final dropdownHeight = (suggestions.length * 60.0)
+                                .clamp(0.0, area.maxHeight < 300 ? area.maxHeight : 300.0).toDouble();
+                            if (_busy || suggestions.isEmpty || dropdownHeight <= 0 || dropdownWidth <= 0) {
+                              return const SizedBox.shrink();
+                            }
+                            return SizedBox(
                           height: dropdownHeight,
                           child: Material(
                             color: Colors.white,
@@ -1076,10 +1131,10 @@ class _LiveCartPageState extends State<LiveCartPage> {
                             ),
                             child: ListView.separated(
                               padding: EdgeInsets.zero,
-                              itemCount: _suggestions.length,
+                              itemCount: suggestions.length,
                               separatorBuilder: (_, _) => const Divider(height: 1),
                               itemBuilder: (context, index) {
-                                final item = _suggestions[index];
+                                final item = suggestions[index];
                                 return SizedBox(
                                   height: 59,
                                   child: ListTile(
@@ -1097,7 +1152,11 @@ class _LiveCartPageState extends State<LiveCartPage> {
                               },
                             ),
                           ),
+                            );
+                          },
                         ),
+                      ),
+
                     ],
                   );
                 },
