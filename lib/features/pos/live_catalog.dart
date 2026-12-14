@@ -113,8 +113,11 @@ class LiveCatalog {
         .where((item) => item.code.isNotEmpty).toList();
   }
 
-  List<LiveItem> suggestions(String term) => local.lookup(scanTerm(term), prefix: true)
-      .map(LiveItem.fromMap).where((item) => item.rate != null && item.currency == setup.currency).toList();
+  Future<List<LiveItem>> suggestions(String term) async {
+    final rows = await local.suggestionsAsync(scanTerm(term));
+    return rows.map(LiveItem.fromMap).where((item) =>
+        item.rate != null && item.currency == setup.currency).toList();
+  }
 
   static String describe(Object error) {
     if (error is DioException) {
