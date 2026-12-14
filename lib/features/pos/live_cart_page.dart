@@ -189,7 +189,8 @@ class _LiveCartPageState extends State<LiveCartPage> {
       }
     }
   }
-  int _page = 0, _pageSize = 5, _selected = -1;
+  static const int _pageSize = 10;
+  int _page = 0, _selected = -1;
   int get _pages => _cart.isEmpty ? 1 : (_cart.length / _pageSize).ceil();
   int get _qty => _cart.fold(0, (sum, row) => sum + row.qty);
   final _cart = <({LiveItem item, int qty})>[];
@@ -914,11 +915,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
         const SizedBox(width: 12),
         Text('Total Qty: $_qty'),
         const Spacer(),
-        DropdownButton<int>(value: _pageSize,
-          items: [5, 10, 20].map((n) => DropdownMenuItem(value: n, child: Text('$n'))).toList(),
-          onChanged: _busy ? null : (value) {
-            if (value != null) setState(() { _pageSize = value; _page = 0; });
-          }),
+        const Text('10 / page', style: TextStyle(color: muted, fontSize: 12)),
         IconButton(onPressed: _busy || _page == 0 ? null : () => setState(() => _page--), icon: const Icon(Icons.chevron_left)),
         Text('${_page + 1} / $_pages'),
         IconButton(onPressed: _busy || _page + 1 >= _pages ? null : () => setState(() => _page++), icon: const Icon(Icons.chevron_right)),
