@@ -212,7 +212,7 @@ class _LiveRecallDialogState extends State<LiveRecallDialog> {
             const Icon(Icons.history, color: Colors.white, size: 28),
             const SizedBox(width: 10),
             const Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('Recall Sale (F5)', style: TextStyle(color: Colors.white, fontSize: 21, fontWeight: FontWeight.bold)),
+              Text('Recall (F5)', style: TextStyle(color: Colors.white, fontSize: 21, fontWeight: FontWeight.bold)),
               Text('Select a held sale to continue', style: TextStyle(color: Colors.white70, fontSize: 12)),
             ])),
             IconButton(onPressed: _deleting ? null : () => Navigator.pop(context),
@@ -261,7 +261,7 @@ class _LiveRecallDialogState extends State<LiveRecallDialog> {
           OutlinedButton(onPressed: _deleting ? null : () => Navigator.pop(context), child: const Text('Cancel')),
           const SizedBox(width: 8),
           FilledButton.icon(onPressed: selected == null || _deleting ? null : () => _recall(selected),
-            icon: const Icon(Icons.shopping_cart_checkout), label: const Text('Recall Sale'),
+            icon: const Icon(Icons.shopping_cart_checkout), label: const Text('Recall'),
             style: FilledButton.styleFrom(backgroundColor: green, foregroundColor: Colors.white,
               minimumSize: const Size(140, 44))),
         ])),
