@@ -147,7 +147,7 @@ class _ShiftDialogState extends State<ShiftDialog> {
     for (final entry in _inputs.entries) {
       final amount = _parseAmount(entry.value.text);
       if (amount == null || !amount.isFinite || amount < 0 || amount > 1000000000000) {
-        setState(() => _error = 'Enter a valid non-negative amount for ${entry.key}.');
+        setState(() => _error = 'Enter a valid amount for ${entry.key}.');
         return;
       }
       amounts[entry.key] = amount;
