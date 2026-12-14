@@ -1,6 +1,9 @@
 import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
+import '../../core/theme.dart';
 import '../auth/auth_session.dart';
 import 'pos_bootstrap.dart';
 
@@ -67,7 +70,7 @@ class _ShiftDialogState extends State<ShiftDialog> {
     super.initState();
     if (widget.opening) {
       for (final mode in widget.setup.payments.toSet()) {
-        _inputs[mode] = TextEditingController(text: '0');
+        _inputs[mode] = TextEditingController(text: '0.00');
       }
     } else {
       _load();
@@ -113,10 +116,13 @@ class _ShiftDialogState extends State<ShiftDialog> {
         throw const FormatException('Closing currency does not match POS Profile.');
       }
       final rows = payments.map((row) => Map<String, dynamic>.from(row as Map)).toList();
-      for (final input in _inputs.values) {
-        input.dispose();
-      }
+      final previousInputs = _inputs.values.toList();
       _inputs.clear();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        for (final input in previousInputs) {
+          input.dispose();
+        }
+      });
       for (final row in rows) {
         _inputs[row['mode_of_payment'].toString()] = TextEditingController();
       }
@@ -138,7 +144,7 @@ class _ShiftDialogState extends State<ShiftDialog> {
     if (_busy || _uncertain || (!widget.opening && _summary == null)) return;
     final amounts = <String, double>{};
     for (final entry in _inputs.entries) {
-      final amount = double.tryParse(entry.value.text.trim());
+      final amount = _parseAmount(entry.value.text);
       if (amount == null || !amount.isFinite || amount < 0 || amount > 1000000000000) {
         setState(() => _error = 'Enter a valid non-negative amount for ${entry.key}.');
         return;
@@ -149,11 +155,11 @@ class _ShiftDialogState extends State<ShiftDialog> {
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
-          title: const Text('Submit POS Closing Entry?'),
-          content: const Text('Confirm all counted amounts and differences. This submits the standard ERPNext closing document.'),
+          title: const Text('Close Shift?'),
+          content: const Text('Confirm counted amounts and differences.'),
           actions: [
             TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-            FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Submit')),
+            FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Close Shift')),
           ],
         ),
       );
@@ -188,64 +194,254 @@ class _ShiftDialogState extends State<ShiftDialog> {
     }
   }
 
-  @override
-  Widget build(BuildContext context) => PopScope(
-    canPop: !_busy,
-    child: AlertDialog(
-      title: Text(widget.opening ? 'Open POS Shift' : 'Close POS Shift'),
-      content: SizedBox(width: 570, child: SingleChildScrollView(child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text('${widget.setup.profile} · ${widget.session.fullName}'),
-          if (widget.setup.openingEntry != null) Text(widget.setup.openingEntry!),
-          const SizedBox(height: 8),
-          Text('Amounts in POS currency (${widget.setup.currency}), using ERPNext standard reconciliation units.'),
-          if (_busy) const LinearProgressIndicator(),
-          if (_status != null) ...[
-            Text('Closing status: ${_status!}'),
-            if (_closingName != null) Text(_closingName!),
-            const Text('Check status again. For Draft, Failed or stuck Queued entries, resolve in ERPNext. Do not create a duplicate.'),
-          ],
-          if (_summary != null) ...[
-            Text('Invoices: ${_summary!['invoice_count']} · Grand total: ${_summary!['grand_total']} ${widget.setup.currency}'),
-            const Divider(),
-          ],
-          if (widget.opening || _summary != null)
-            for (final entry in _inputs.entries)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 7),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(entry.key, style: const TextStyle(fontWeight: FontWeight.bold)),
-                  if (!widget.opening) ...[
-                    for (final row in _rows.where((row) => row['mode_of_payment'] == entry.key)) ...[
-                      Text('Opening: ${row['opening_amount']} · Expected: ${row['expected_amount']}'),
-                      Text('Difference: ${double.tryParse(entry.value.text) == null ? "—" : (double.parse(entry.value.text) - (double.tryParse(row['expected_amount'].toString()) ?? 0)).toStringAsFixed(2)}'),
-                    ],
-                  ],
-                  TextField(
-                    controller: entry.value,
-                    enabled: !_busy && !_uncertain,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    decoration: InputDecoration(labelText: widget.opening ? 'Opening amount' : 'Actual closing amount'),
-                    onChanged: (_) => setState(() {}),
-                  ),
-                ]),
-              ),
-          if (_error != null) Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
-          if (_uncertain && widget.opening)
-            const Text('Check the Opening Entry in ERPNext and sign in again before retrying.'),
-        ],
-      ))),
-      actions: [
-        TextButton(onPressed: _busy ? null : () => Navigator.pop(context, false), child: const Text('Back')),
-        if (!widget.opening)
-          TextButton(onPressed: _busy ? null : _load, child: const Text('Refresh status / summary')),
-        FilledButton(
-          onPressed: _busy || _uncertain || (!widget.opening && _summary == null) ? null : _submit,
-          child: Text(widget.opening ? 'Open Shift' : 'Confirm Close Shift'),
-        ),
+  final _number = NumberFormat('#,##0.00', 'en_US');
+
+  double? _parseAmount(String value) =>
+      double.tryParse(value.replaceAll(',', '').trim());
+
+  String _formatAmount(Object? value) {
+    final amount = _parseAmount(value?.toString() ?? '');
+    return amount == null || !amount.isFinite ? '—' : _number.format(amount);
+  }
+
+  Color get _accent => widget.opening ? green : const Color(0xffd97706);
+
+  String get _currencyLabel {
+    if (!widget.opening && _summary?['native_cash'] == true) {
+      return 'Payment currencies';
+    }
+    return 'Amounts in ${widget.setup.currency}';
+  }
+
+  void _reset() {
+    if (_busy || _uncertain) return;
+    setState(() {
+      for (final input in _inputs.values) {
+        input.text = '0.00';
+      }
+      _error = null;
+    });
+  }
+
+  Widget _amountField(TextEditingController input, String mode) => Focus(
+    onFocusChange: (focused) {
+      if (!focused && mounted && identical(_inputs[mode], input)) {
+        final value = _parseAmount(input.text);
+        if (value != null && value.isFinite && value >= 0 && value <= 1000000000000) {
+          input.text = _number.format(value);
+        }
+      }
+    },
+    child: TextField(
+      controller: input,
+      enabled: !_busy && !_uncertain,
+      textAlign: TextAlign.right,
+      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      inputFormatters: [
+        TextInputFormatter.withFunction((oldValue, newValue) {
+          final raw = newValue.text.replaceAll(',', '');
+          return RegExp(r'^\d{0,13}(\.\d{0,2})?$').hasMatch(raw) ? newValue : oldValue;
+        }),
       ],
+      style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+      decoration: InputDecoration(
+        hintText: '0.00',
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(5)),
+        filled: true,
+        fillColor: Colors.white,
+      ),
+      onChanged: (_) => setState(() {}),
     ),
   );
+
+  Widget _heading(String label, {int flex = 1, bool end = false}) => Expanded(
+    flex: flex,
+    child: Text(label, textAlign: end ? TextAlign.right : TextAlign.left,
+      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+  );
+
+  Widget _moneyCell(Object? value, {Color? color}) => Expanded(
+    child: Text(_formatAmount(value), textAlign: TextAlign.right,
+      style: TextStyle(fontSize: 13, color: color, fontWeight: color == null ? FontWeight.normal : FontWeight.w600)),
+  );
+
+  Widget _paymentTable() => Container(
+    decoration: BoxDecoration(border: Border.all(color: line), borderRadius: BorderRadius.circular(6)),
+    clipBehavior: Clip.antiAlias,
+    child: Column(mainAxisSize: MainAxisSize.min, children: [
+      Container(
+        color: const Color(0xfff1f3f5),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        child: Row(children: [
+          _heading('Payment Method', flex: widget.opening ? 3 : 2),
+          const SizedBox(width: 8),
+          if (!widget.opening) ...[
+            _heading('Opening', end: true),
+            const SizedBox(width: 8),
+            _heading('Expected', end: true),
+            const SizedBox(width: 8),
+          ],
+          _heading(widget.opening ? 'Opening Balance' : 'Actual', flex: 2, end: true),
+          if (!widget.opening) ...[
+            const SizedBox(width: 8),
+            _heading('Difference', end: true),
+          ],
+        ]),
+      ),
+      for (final entry in _inputs.entries) ...[
+        const Divider(height: 1, color: line),
+        _paymentRow(entry.key, entry.value),
+      ],
+    ]),
+  );
+
+  Widget _paymentRow(String mode, TextEditingController input) {
+    final row = _rows.firstWhere((r) => r['mode_of_payment'] == mode,
+      orElse: () => <String, dynamic>{});
+    final currency = row['currency']?.toString() ?? widget.setup.currency;
+    final actual = _parseAmount(input.text);
+    final expected = _parseAmount(row['expected_amount']?.toString() ?? '');
+    final difference = actual == null || expected == null ? null : actual - expected;
+    final differenceColor = difference == null ? muted :
+      difference.abs() < 0.005 ? green : difference < 0 ? red : const Color(0xffd97706);
+    final symbol = currency == 'USD' ? r'$' : currency == 'KHR' ? '៛' : currency;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      child: Row(children: [
+        Expanded(flex: widget.opening ? 3 : 2, child: Row(children: [
+          Container(
+            width: 28, height: 28,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(color: const Color(0xffe8f4ed), borderRadius: BorderRadius.circular(5)),
+            child: FittedBox(fit: BoxFit.scaleDown, child: Text(symbol,
+              style: const TextStyle(color: green, fontWeight: FontWeight.bold))),
+          ),
+          const SizedBox(width: 7),
+          Expanded(child: Text(mode, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600))),
+        ])),
+        const SizedBox(width: 8),
+        if (!widget.opening) ...[
+          _moneyCell(row['opening_amount']),
+          const SizedBox(width: 8),
+          _moneyCell(row['expected_amount']),
+          const SizedBox(width: 8),
+        ],
+        Expanded(flex: 2, child: _amountField(input, mode)),
+        if (!widget.opening) ...[
+          const SizedBox(width: 8),
+          _moneyCell(difference, color: differenceColor),
+        ],
+      ]),
+    );
+  }
+
+  Widget _summaryStrip() => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+    decoration: BoxDecoration(color: const Color(0xfff4f5f7), borderRadius: BorderRadius.circular(6)),
+    child: Row(children: [
+      Expanded(flex: 2, child: _summaryValue('Opening Entry', widget.setup.openingEntry ?? '—')),
+      Expanded(child: _summaryValue('Invoices', '${_summary!['invoice_count']}')),
+      Expanded(child: _summaryValue('Total Sales', '${_formatAmount(_summary!['grand_total'])} ${widget.setup.currency}')),
+    ]),
+  );
+
+  Widget _summaryValue(String label, String value) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(label, style: const TextStyle(color: muted, fontSize: 11)),
+      Text(value, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+    ],
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final screen = MediaQuery.sizeOf(context);
+    final width = (screen.width - 40).clamp(280.0, widget.opening ? 470.0 : 900.0).toDouble();
+    return PopScope(
+      canPop: !_busy,
+      child: Dialog(
+        insetPadding: const EdgeInsets.all(20),
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        child: SizedBox(
+          width: width,
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Container(
+              color: _accent,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              child: Row(children: [
+                Icon(widget.opening ? Icons.storefront : Icons.lock_outline, color: Colors.white, size: 22),
+                const SizedBox(width: 8),
+                Expanded(child: Text(widget.opening ? 'Open Shift' : 'Close Shift',
+                  style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold))),
+                IconButton(onPressed: _busy ? null : () => Navigator.pop(context, false),
+                  icon: const Icon(Icons.close, color: Colors.white), tooltip: 'Close'),
+              ]),
+            ),
+            Flexible(child: SingleChildScrollView(
+              padding: const EdgeInsets.all(12),
+              child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Row(children: [
+                  Expanded(child: Text(widget.setup.profile, style: const TextStyle(fontWeight: FontWeight.bold))),
+                  Flexible(child: Text(widget.session.fullName, textAlign: TextAlign.right,
+                    style: const TextStyle(color: muted, fontSize: 13))),
+                ]),
+                const SizedBox(height: 8),
+                if (_summary != null) ...[
+                  _summaryStrip(),
+                  const SizedBox(height: 8),
+                ],
+                if (widget.opening || _summary != null) ...[
+                  Text(_currencyLabel, textAlign: TextAlign.right,
+                    style: const TextStyle(color: muted, fontSize: 11)),
+                  const SizedBox(height: 4),
+                  _paymentTable(),
+                ],
+                if (_busy) ...[
+                  const SizedBox(height: 8),
+                  const LinearProgressIndicator(),
+                ],
+                if (_status != null) ...[
+                  const SizedBox(height: 8),
+                  Text('Status: ${_status!}${_closingName == null ? "" : " · ${_closingName!}"}'),
+                  const Text('Refresh status. Resolve Draft, Failed or stuck Queued entries in ERPNext.',
+                    style: TextStyle(color: muted, fontSize: 12)),
+                ],
+                if (_error != null) ...[
+                  const SizedBox(height: 8),
+                  Text(_error!, style: const TextStyle(color: red)),
+                ],
+                if (_uncertain && widget.opening)
+                  const Text('Check Opening Entry in ERPNext and sign in again before retrying.',
+                    style: TextStyle(color: red, fontSize: 12)),
+              ]),
+            )),
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Row(children: [
+                if (!widget.opening)
+                  OutlinedButton.icon(onPressed: _busy ? null : _load,
+                    icon: const Icon(Icons.refresh, size: 18), label: const Text('Refresh')),
+                const Spacer(),
+                if (widget.opening)
+                  OutlinedButton(onPressed: _busy || _uncertain ? null : _reset, child: const Text('Reset'))
+                else
+                  TextButton(onPressed: _busy ? null : () => Navigator.pop(context, false), child: const Text('Cancel')),
+                const SizedBox(width: 8),
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(backgroundColor: _accent, foregroundColor: Colors.white),
+                  onPressed: _busy || _uncertain || (!widget.opening && _summary == null) ? null : _submit,
+                  icon: Icon(widget.opening ? Icons.login : Icons.lock_outline, size: 18),
+                  label: Text(widget.opening ? 'Open Shift' : 'Close Shift'),
+                ),
+              ]),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
 }
