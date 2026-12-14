@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../core/theme.dart';
+import '../../core/bcn_logo.dart';
 import '../auth/auth_session.dart';
 import 'live_cart_page.dart';
 import 'pos_bootstrap.dart';
@@ -64,7 +65,7 @@ class _PosWorkspaceState extends State<PosWorkspace> {
           foregroundColor: Colors.white,
           toolbarHeight: 58,
           title: Row(children: [
-            const Icon(Icons.point_of_sale, size: 27),
+            const BcnLogo(size: 48),
             const SizedBox(width: 10),
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               const Text('BCN POS', style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold)),
@@ -99,13 +100,7 @@ class _PosWorkspaceState extends State<PosWorkspace> {
                 borderRadius: BorderRadius.circular(12),
               ),
               child: Column(mainAxisSize: MainAxisSize.min, children: [
-                Container(
-                  width: 58, height: 58,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(color: const Color(0xffe7f4ec),
-                    borderRadius: BorderRadius.circular(12)),
-                  child: const Icon(Icons.storefront, color: green, size: 32),
-                ),
+                const BcnLogo(size: 132),
                 const SizedBox(height: 10),
                 const Text('No Open Shift', style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold)),
                 const SizedBox(height: 3),

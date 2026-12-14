@@ -31,8 +31,8 @@ trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/DEBIAN" "$stage/opt/bcn-pos" "$stage/usr/bin" \
   "$stage/usr/share/applications" "$stage/usr/share/icons/hicolor/256x256/apps" "$ROOT/dist"
 cp -a "$bundle/." "$stage/opt/bcn-pos/"
-# Use the application icon already tracked for Windows.
-convert "$ROOT/windows/runner/resources/app_icon.ico[0]" -resize 256x256 \
+# Keep the complete company logo, including the company name and tagline.
+convert "$ROOT/assets/images/bcn_logo.png" -resize 256x256 -background white -gravity center -extent 256x256 \
   "$stage/usr/share/icons/hicolor/256x256/apps/bcn-pos.png"
 cat > "$stage/usr/bin/bcn-pos" <<'EOF'
 #!/bin/sh

@@ -17,6 +17,7 @@ OutputBaseFilename=BCN_POS_Setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=..\windows\runner\resources\app_icon.ico
 UninstallDisplayIcon={app}\bcn_pos.exe
 CloseApplications=yes
 RestartApplications=no

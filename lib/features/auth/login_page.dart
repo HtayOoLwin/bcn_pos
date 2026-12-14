@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../../core/server_config.dart';
 import '../../core/theme.dart';
+import '../../core/bcn_logo.dart';
 import 'auth_service.dart';
 import 'auth_session.dart';
 import '../pos/pos_bootstrap.dart';
@@ -356,7 +357,7 @@ class _LoginPageState extends State<LoginPage> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         if (!wide)
-                          const Icon(Icons.point_of_sale, color: red, size: 48),
+                          const Center(child: BcnLogo(size: 112)),
                         Text('Welcome back', style: TextStyle(fontSize: compact ? 28 : 32, fontWeight: FontWeight.w700)),
                         const SizedBox(height: 8),
                         const Text('Sign in to your POS account.', style: TextStyle(color: muted)),
@@ -470,7 +471,7 @@ class _BrandPanel extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.point_of_sale, size: 112, color: Colors.white),
+            const BcnLogo(size: 256),
             const SizedBox(height: 24),
             const Text('BCN POS', style: TextStyle(color: Colors.white, fontSize: 38, fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),

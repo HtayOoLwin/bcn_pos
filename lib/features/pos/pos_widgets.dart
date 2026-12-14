@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../core/theme.dart';
+import '../../core/bcn_logo.dart';
 import '../../core/money.dart';
 import 'controller.dart';
 import 'models.dart';
@@ -30,8 +31,8 @@ class PosHeader extends StatelessWidget {
     padding: const EdgeInsets.fromLTRB(22, 0, 8, 0),
     child: Row(
       children: [
-        const Icon(Icons.shopping_cart, color: Colors.white, size: 40),
-        const SizedBox(width: 16),
+        const BcnLogo(size: 72),
+        const SizedBox(width: 10),
         Flexible(flex: 2, child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           crossAxisAlignment: CrossAxisAlignment.start,
