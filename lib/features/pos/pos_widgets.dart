@@ -13,6 +13,7 @@ class PosHeader extends StatelessWidget {
     this.branch = 'Branch 01 / Counter 01',
     this.operatorLabel = '● Local demo   |   Cashier 01',
     this.username,
+    this.priceListLabel,
     this.showCloseShift = false,
     this.showExit = false,
     this.onExit,
@@ -22,7 +23,7 @@ class PosHeader extends StatelessWidget {
   final Customer customer;
   final VoidCallback? onCustomer, onExit, onCloseShift;
   final String branch, operatorLabel, exitLabel;
-  final String? username;
+  final String? username, priceListLabel;
   final bool showCloseShift, showExit;
   @override
   Widget build(BuildContext context) => Container(
@@ -90,7 +91,7 @@ class PosHeader extends StatelessWidget {
                         ),
                       ),
                       Text(
-                        '${customer.currency} · ${customer.group} · ${customer.phone.isEmpty ? 'No phone' : customer.phone}',
+                        priceListLabel ?? '${customer.currency} · ${customer.group} · ${customer.phone.isEmpty ? 'No phone' : customer.phone}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(

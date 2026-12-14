@@ -158,6 +158,12 @@ class _LiveCartPageState extends State<LiveCartPage> {
     return _exchange?.convert(amount, source, target);
   }
 
+  String _displayPrice(Decimal amount, String currency) {
+    final converted = _converted(amount, currency);
+    final formatted = _money(converted, currency);
+    return converted != null && currency != widget.setup.currency ? '≈ $formatted' : formatted;
+  }
+
   Widget _dualAmount(Decimal? amount, {bool bold = false, bool large = false}) {
     final secondary = _secondaryCurrency;
     Widget amountLine(String currency, {required bool secondaryLine}) {
@@ -168,7 +174,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
           fit: BoxFit.scaleDown,
           alignment: Alignment.centerRight,
           child: Text(
-            amount == null ? '—' : _money(_converted(amount, currency), currency),
+            amount == null ? '—' : _displayPrice(amount, currency),
             style: TextStyle(
               fontSize: fontSize,
               color: secondaryLine ? muted : (large ? green : null),
@@ -455,6 +461,10 @@ class _LiveCartPageState extends State<LiveCartPage> {
     if (exact != null && _canAdd(exact)) {
       item = exact;
       _catalog.rememberExact(term, exact);
+    } else if (exact != null && exact.rate == null) {
+      await showDialog<void>(context: context, builder: (_) => _MissingPriceDialog(
+        item: exact, priceList: widget.setup.priceList));
+      return;
     } else if (rows.isEmpty) {
       _showSearchError('No items found: $term');
       return;
@@ -1189,6 +1199,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
         child: Scaffold(body: Column(children: [
           PosHeader(customer: _customer, onCustomer: _busy ? null : _chooseCustomer, branch: setup.profile,
             operatorLabel: '● Shift Open', username: widget.session.user,
+             priceListLabel: '${setup.priceList} · ${setup.currency}',
             showCloseShift: true, showExit: true,
             onExit: _busy ? null : _exit, exitLabel: 'Sign Out',
             onCloseShift: _busy ? null : _closeShift),
@@ -1293,6 +1304,37 @@ class _LiveCartPageState extends State<LiveCartPage> {
   }
 }
 
+class _MissingPriceDialog extends StatelessWidget {
+  const _MissingPriceDialog({required this.item, required this.priceList});
+  final LiveItem item;
+  final String priceList;
+
+  @override
+  Widget build(BuildContext context) => Dialog(
+    backgroundColor: Colors.white,
+    insetPadding: const EdgeInsets.all(16),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+    child: SizedBox(width: 320, child: SingleChildScrollView(
+      padding: const EdgeInsets.all(16),
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        const Icon(Icons.error_outline, size: 42, color: red),
+        const SizedBox(height: 6),
+        const Text('Price Not Found', style: TextStyle(color: red, fontSize: 18, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 8),
+        Text(item.name, textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.w600)),
+        Text(item.code, style: const TextStyle(color: muted, fontSize: 12)),
+        Text(priceList, textAlign: TextAlign.center, style: const TextStyle(color: muted, fontSize: 12)),
+        const SizedBox(height: 12),
+        SizedBox(width: double.infinity, child: FilledButton(
+          autofocus: true,
+          onPressed: () => Navigator.pop(context),
+          style: FilledButton.styleFrom(backgroundColor: green, foregroundColor: Colors.white),
+          child: const Text('Close'))),
+      ]),
+    )),
+  );
+}
+
 class _ItemResults extends StatefulWidget {
   const _ItemResults({required this.catalog, required this.term,
     required this.initial, required this.canAdd, this.exchange});
@@ -1394,7 +1436,7 @@ class _ItemResultsState extends State<_ItemResults> {
     }
     final other = item.currency == 'USD' ? 'KHR' : 'USD';
     final converted = exchange.convert(Decimal.parse(rate.toString()), item.currency, other);
-    return converted == null ? null : _money(converted, other);
+    return converted == null ? null : '≈ ${_money(converted, other)}';
   }
 
   @override
@@ -1452,7 +1494,9 @@ class _ItemResultsState extends State<_ItemResults> {
                 Expanded(child: Text(_rows.isEmpty ? 'No items on this page' :
                   'Items ${_offset + 1}–${_offset + _rows.length}', style: const TextStyle(color: muted))),
                 if (_busy) const Text('Searching…', style: TextStyle(color: muted)),
-                if (widget.exchange != null) const Text('USD / KHR', style: TextStyle(color: muted)),
+                Flexible(child: Text('${widget.catalog.setup.priceList} · ${widget.catalog.setup.currency}',
+                  textAlign: TextAlign.right, maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: muted, fontSize: 12))),
               ]),
             ),
             if (_error != null) Padding(padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -1491,7 +1535,9 @@ class _ItemResultsState extends State<_ItemResults> {
                         onTap: enabled ? () {
                           setState(() => _selected = i);
                           _listFocus.requestFocus();
-                        } : null,
+                        } : !_busy && item.rate == null ? () => showDialog<void>(
+                          context: context, builder: (_) => _MissingPriceDialog(
+                            item: item, priceList: widget.catalog.setup.priceList)) : null,
                         onDoubleTap: enabled ? () {
                           Navigator.pop(context, item);
                         } : null,
