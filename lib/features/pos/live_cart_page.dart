@@ -18,6 +18,7 @@ import 'shift_dialog.dart';
 import 'live_payment_dialog.dart';
 import 'live_payment_service.dart';
 import 'live_hold_service.dart';
+import 'live_recall_dialog.dart';
 import 'package:uuid/uuid.dart';
 
 class LiveCartPage extends StatefulWidget {
@@ -523,23 +524,12 @@ class _LiveCartPageState extends State<LiveCartPage> {
     try {
       final sale = await showDialog<HeldSale>(
         context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text('Recall Sale (${_held.length})'),
-          content: SizedBox(width: 600, height: 360, child: ListView.separated(
-            itemCount: _held.length,
-            separatorBuilder: (_, _) => const Divider(height: 1),
-            itemBuilder: (_, i) {
-              final s = _held[i];
-              final date = DateTime.tryParse(s.created);
-              return ListTile(
-                title: Text(s.customer.name),
-                subtitle: Text('${date == null ? s.created : DateFormat('dd/MM/yyyy HH:mm').format(date)} · ${s.lines.length} lines · ${s.lines.fold<int>(0, (n, row) => n + row.qty)} qty'),
-                trailing: Text(_money(s.total, widget.setup.currency)),
-                onTap: () => Navigator.pop(ctx, s),
-              );
-            },
-          )),
-          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel'))],
+        barrierDismissible: false,
+        builder: (_) => LiveRecallDialog(
+          sales: _held,
+          currency: widget.setup.currency,
+          exchange: _exchange,
+          onDelete: _removeHeldSale,
         ),
       );
       if (!mounted || sale == null) return;
