@@ -1067,7 +1067,6 @@ class _LiveCartPageState extends State<LiveCartPage> {
                       });
                   },
                 )),
-              if (_busy) const LinearProgressIndicator(),
               const SizedBox(height: 10),
               Expanded(child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                 Expanded(flex: 7, child: _cartTable()),
@@ -1123,7 +1122,6 @@ class _ItemResultsState extends State<_ItemResults> {
   Widget build(BuildContext context) => AlertDialog(
     title: Text(widget.term.isEmpty ? 'Items' : 'Search: ${widget.term}'),
     content: SizedBox(width: 700, height: 360, child: Column(children: [
-      if (_busy) const LinearProgressIndicator(),
       if (_error != null) Text(_error!, style: const TextStyle(color: red)),
       Expanded(child: _rows.isEmpty ? const Center(child: Text('No items found'))
         : ListView.builder(itemCount: _rows.length, itemBuilder: (context, i) {
