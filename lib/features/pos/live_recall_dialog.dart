@@ -121,23 +121,23 @@ class _LiveRecallDialogState extends State<LiveRecallDialog> {
         borderRadius: BorderRadius.circular(9),
         onTap: _deleting ? null : () => setState(() { _selectedId = sale.id; _error = null; }),
         onDoubleTap: _deleting ? null : () => _recall(sale),
-        child: Padding(padding: const EdgeInsets.all(12), child: Column(
+        child: Padding(padding: const EdgeInsets.all(8), child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(children: [
               Expanded(child: Text(_holdNo(sale), style: const TextStyle(fontWeight: FontWeight.w600))),
               if (selected) const Icon(Icons.check_circle, color: green, size: 19),
             ]),
-            const SizedBox(height: 4),
+            const SizedBox(height: 2),
             Text(sale.customer.name, maxLines: 1, overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontWeight: FontWeight.bold)),
             Text(_date(sale), style: const TextStyle(fontSize: 12, color: muted)),
-            const SizedBox(height: 5),
+            const SizedBox(height: 2),
             Row(children: [
               Expanded(child: Text('${sale.lines.length} lines · ${_qty(sale)} qty',
                 style: const TextStyle(fontSize: 12, color: muted))),
               Text(_money(_convert(_total(sale), currency), currency),
-                style: const TextStyle(color: green, fontWeight: FontWeight.bold, fontSize: 17)),
+                style: const TextStyle(color: green, fontWeight: FontWeight.bold, fontSize: 15)),
             ]),
           ],
         )),
@@ -149,12 +149,16 @@ class _LiveRecallDialogState extends State<LiveRecallDialog> {
     final currency = _primary(sale);
     final secondary = currency == 'USD' ? 'KHR' : currency == 'KHR' ? 'USD' : null;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Text(_holdNo(sale), style: const TextStyle(fontSize: 19, fontWeight: FontWeight.bold)),
-      const SizedBox(height: 5),
-      Text(sale.customer.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-      Text('Held at ${_date(sale)}', style: const TextStyle(color: muted, fontSize: 12)),
-      const SizedBox(height: 12),
-      Container(color: const Color(0xfff1f3f5), padding: const EdgeInsets.all(8),
+      Row(children: [
+        Expanded(child: Text(_holdNo(sale), maxLines: 1, overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold))),
+        Text(_date(sale), style: const TextStyle(color: muted, fontSize: 11)),
+      ]),
+      const SizedBox(height: 2),
+      Text(sale.customer.name, maxLines: 1, overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontWeight: FontWeight.w600)),
+      const SizedBox(height: 8),
+      Container(color: const Color(0xfff1f3f5), padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
         child: const Row(children: [
           Expanded(flex: 5, child: Text('Item', style: TextStyle(fontWeight: FontWeight.bold))),
           Expanded(flex: 2, child: Text('UOM', style: TextStyle(fontWeight: FontWeight.bold))),
@@ -168,7 +172,7 @@ class _LiveRecallDialogState extends State<LiveRecallDialog> {
           final line = sale.lines[i];
           final rate = Decimal.tryParse(line.item.rate.toString());
           final amount = rate == null ? null : rate * Decimal.fromInt(line.qty);
-          return Padding(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+          return Padding(padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
             child: Row(children: [
               Expanded(flex: 5, child: Text(line.item.name)),
               Expanded(flex: 2, child: Text(line.item.uom)),
@@ -177,21 +181,21 @@ class _LiveRecallDialogState extends State<LiveRecallDialog> {
             ]));
         },
       )),
-      const Divider(),
-      Row(children: [
-        Text('Total Lines: ${sale.lines.length}'),
-        const Spacer(),
-        Text('Total Qty: ${_qty(sale)}'),
+      const Divider(height: 12),
+      Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('${sale.lines.length} lines · ${_qty(sale)} qty',
+            style: const TextStyle(fontSize: 12, color: muted)),
+          const Text('Estimated Total', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+        ])),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+          FittedBox(fit: BoxFit.scaleDown, child: Text(_money(_convert(_total(sale), currency), currency),
+            style: const TextStyle(fontSize: 23, color: green, fontWeight: FontWeight.bold))),
+          if (secondary != null)
+            Text(_money(_convert(_total(sale), secondary), secondary), textAlign: TextAlign.right,
+              style: const TextStyle(color: muted, fontSize: 12)),
+        ])),
       ]),
-      const SizedBox(height: 8),
-      const Text('ESTIMATED TOTAL', textAlign: TextAlign.right, style: TextStyle(color: muted, fontSize: 12)),
-      Text(_money(_convert(_total(sale), currency), currency), textAlign: TextAlign.right,
-        style: const TextStyle(fontSize: 28, color: green, fontWeight: FontWeight.bold)),
-      if (secondary != null)
-        Text(_money(_convert(_total(sale), secondary), secondary), textAlign: TextAlign.right,
-          style: const TextStyle(color: muted, fontSize: 15)),
-      const Text('Totals recalculated after recall', textAlign: TextAlign.right,
-        style: TextStyle(color: muted, fontSize: 11)),
     ]);
   }
 
@@ -200,70 +204,67 @@ class _LiveRecallDialogState extends State<LiveRecallDialog> {
     final selected = _selected;
     final filtered = _filtered;
     final size = MediaQuery.sizeOf(context);
-    final width = (size.width - 48).clamp(280.0, 1000.0).toDouble();
-    final height = (size.height - 48).clamp(320.0, 650.0).toDouble();
+    final width = (size.width - 32).clamp(280.0, 860.0).toDouble();
+    final height = (size.height - 32).clamp(320.0, 460.0).toDouble();
     return PopScope(canPop: !_deleting, child: Dialog(
       backgroundColor: Colors.white, clipBehavior: Clip.antiAlias,
-      insetPadding: const EdgeInsets.all(24),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      insetPadding: const EdgeInsets.all(16),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       child: SizedBox(width: width, height: height, child: Column(children: [
-        Container(color: red, padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        Container(color: red, height: 42, padding: const EdgeInsets.only(left: 12, right: 4),
           child: Row(children: [
-            const Icon(Icons.history, color: Colors.white, size: 28),
-            const SizedBox(width: 10),
-            const Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('Recall (F5)', style: TextStyle(color: Colors.white, fontSize: 21, fontWeight: FontWeight.bold)),
-              Text('Select a held sale to continue', style: TextStyle(color: Colors.white70, fontSize: 12)),
-            ])),
+            const Icon(Icons.history, color: Colors.white, size: 21),
+            const SizedBox(width: 8),
+            const Expanded(child: Text('Recall (F5)',
+              style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold))),
             IconButton(onPressed: _deleting ? null : () => Navigator.pop(context),
               icon: const Icon(Icons.close, color: Colors.white)),
           ])),
-        Padding(padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+        Padding(padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
           child: Row(children: [
             Expanded(child: TextField(controller: _search, enabled: !_deleting,
               onChanged: (_) => setState(() { _selectedId = null; _error = null; }),
               decoration: const InputDecoration(prefixIcon: Icon(Icons.search),
-                hintText: 'Search customer or hold number...', isDense: true,
+                hintText: 'Search customer or hold no.', isDense: true,
+                contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
                 border: OutlineInputBorder()))),
-            const SizedBox(width: 12),
+            const SizedBox(width: 8),
             Text('${_sales.length} Held Sales', style: const TextStyle(fontWeight: FontWeight.bold)),
           ])),
-        Expanded(child: Padding(padding: const EdgeInsets.symmetric(horizontal: 14),
+        Expanded(child: Padding(padding: const EdgeInsets.symmetric(horizontal: 10),
           child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             Expanded(flex: 4, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               const Text('HELD SALES', style: TextStyle(color: muted, fontWeight: FontWeight.bold, fontSize: 12)),
-              const SizedBox(height: 8),
+              const SizedBox(height: 4),
               Expanded(child: filtered.isEmpty ? const Center(child: Text('No held sales found'))
                 : ListView.separated(itemCount: filtered.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: 8),
+                    separatorBuilder: (_, _) => const SizedBox(height: 5),
                     itemBuilder: (_, i) => _saleCard(filtered[i], filtered[i].id == selected?.id))),
             ])),
-            const SizedBox(width: 14),
+            const SizedBox(width: 8),
             Expanded(flex: 6, child: Container(
-              padding: const EdgeInsets.all(12),
+              padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(border: Border.all(color: const Color(0xffdddddd)),
                 borderRadius: BorderRadius.circular(9)),
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Text('SALE PREVIEW', style: TextStyle(color: muted, fontWeight: FontWeight.bold, fontSize: 12)),
-                const SizedBox(height: 8),
                 Expanded(child: selected == null ? const Center(child: Text('Select a sale')) : _preview(selected)),
               ]),
             )),
           ]))),
         if (_error != null) Padding(padding: const EdgeInsets.all(8),
           child: Text(_error!, style: const TextStyle(color: red))),
-        const Divider(height: 20),
-        Padding(padding: const EdgeInsets.fromLTRB(14, 0, 14, 12), child: Row(children: [
+        const Divider(height: 12),
+        Padding(padding: const EdgeInsets.fromLTRB(10, 0, 10, 8), child: Row(children: [
           OutlinedButton.icon(onPressed: selected == null || _deleting ? null : () => _delete(selected),
             icon: const Icon(Icons.delete_outline), label: Text(_deleting ? 'Cancelling...' : 'Cancel Hold Sale'),
-            style: OutlinedButton.styleFrom(foregroundColor: red)),
+            style: OutlinedButton.styleFrom(foregroundColor: red, minimumSize: const Size(0, 36), padding: const EdgeInsets.symmetric(horizontal: 10))),
           const Spacer(),
           OutlinedButton(onPressed: _deleting ? null : () => Navigator.pop(context), child: const Text('Cancel')),
           const SizedBox(width: 8),
           FilledButton.icon(onPressed: selected == null || _deleting ? null : () => _recall(selected),
             icon: const Icon(Icons.shopping_cart_checkout), label: const Text('Recall'),
             style: FilledButton.styleFrom(backgroundColor: green, foregroundColor: Colors.white,
-              minimumSize: const Size(140, 44))),
+              minimumSize: const Size(100, 36), padding: const EdgeInsets.symmetric(horizontal: 12))),
         ])),
       ])),
     ));
