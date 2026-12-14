@@ -65,8 +65,28 @@ class _PosWorkspaceState extends State<PosWorkspace> {
           const SizedBox(height: 16),
           if (_error != null) Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
           if (_busy) const LinearProgressIndicator(),
-          FilledButton(onPressed: _busy ? null : _openShift, child: const Text('Open Shift / Check Status')),
-          TextButton(onPressed: _busy ? null : () => Navigator.pop(context), child: const Text('Back to Sign In')),
+          SizedBox(
+            width: double.infinity,
+            height: 52,
+            child: FilledButton.icon(
+              onPressed: _busy ? null : _openShift,
+              icon: const Icon(Icons.lock_open, size: 22),
+              label: const Text('Open Shift'),
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xff08784b),
+                foregroundColor: Colors.white,
+                textStyle: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: _busy ? null : () => Navigator.pop(context),
+            icon: const Icon(Icons.arrow_back),
+            label: const Text('Back to Sign In'),
+            style: OutlinedButton.styleFrom(minimumSize: const Size(180, 44)),
+          ),
         ],
       ))),
     );
