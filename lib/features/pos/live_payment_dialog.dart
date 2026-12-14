@@ -1,5 +1,6 @@
 import 'package:decimal/decimal.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import '../../core/theme.dart';
 import 'live_exchange.dart';
@@ -142,7 +143,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
     final short = remaining != null && remaining > Decimal.zero;
     final statusColor = invalid || short ? red : green;
     final activeCurrency = _currency(_selectedMode);
-    final totalSecondary = other == null ? null : _convert(widget.total, widget.currency, other);
+    final totalSecondary = other == null ? null : _convert(payable, widget.currency, other);
 
     final selectedInput = _inputs[_selectedMode]!;
     final statusAmount = short ? remaining : change;
@@ -155,172 +156,153 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
         payable > Decimal.zero && nativeChange != null &&
         (_cash(_selectedMode) || received == payable);
 
-    Widget summaryLine(String label, Decimal? amount) => Row(
-      children: [
-        Expanded(child: Text(label, style: const TextStyle(color: muted, fontSize: 13))),
-        Text(_money(displayAmount(amount, primary), primary), textAlign: TextAlign.right,
-          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-      ],
-    );
+    void complete() {
+      if (!canComplete) return;
+      final amount = _amount(_selectedMode);
+      if (amount == null || amount <= Decimal.zero) return;
+      Navigator.pop(context, <String, dynamic>{
+        'tenders': <String, double>{_selectedMode: double.parse(amount.toString())},
+        'change_currency': widget.currency,
+        'change_amount': double.parse(nativeChange.toString()),
+        'remark': _remark.text.trim(),
+      });
+    }
 
     return Dialog(
       backgroundColor: Colors.white,
       clipBehavior: Clip.antiAlias,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          // Keep the dialog non-scrolling. Scale the entire compact form only
-          // when the available window is smaller than its natural dimensions.
-          final width = constraints.maxWidth.clamp(0.0, 620.0).toDouble();
-          return FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.center,
-            child: SizedBox(
-              width: width < 460 ? 460 : width,
-              child: Column(mainAxisSize: MainAxisSize.min, children: [
-                Container(
-                  color: red,
-                  height: 46,
-                  padding: const EdgeInsets.fromLTRB(18, 0, 6, 0),
-                  child: Row(children: [
-                    const Expanded(child: Text('Payment (F8)',
-                      style: TextStyle(color: Colors.white, fontSize: 19, fontWeight: FontWeight.w700))),
-                    IconButton(
-                      tooltip: 'Close payment',
-                      onPressed: () => Navigator.pop(context),
-                      icon: const Icon(Icons.close, color: Colors.white),
-                    ),
-                  ]),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(18, 12, 18, 12),
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                    Text(widget.customer, textAlign: TextAlign.center, maxLines: 1,
-                      overflow: TextOverflow.ellipsis, style: const TextStyle(color: muted, fontSize: 12)),
-                    Text('AMOUNT DUE · $primary', textAlign: TextAlign.center,
-                      style: const TextStyle(color: muted, fontSize: 11, letterSpacing: 1, fontWeight: FontWeight.w600)),
-                    SizedBox(height: 54, child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.center,
-                      child: Text(_money(displayAmount(widget.total, primary), primary),
-                        style: const TextStyle(fontSize: 46, color: green, fontWeight: FontWeight.w700)))),
-                    if (other != null)
-                      Text(_money(totalSecondary, other), textAlign: TextAlign.center,
-                        style: const TextStyle(fontSize: 18, color: muted, fontWeight: FontWeight.w500)),
-                    const SizedBox(height: 12),
-                    const Text('Payment method', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                    const SizedBox(height: 4),
-                    // Keep all methods accessible without growing the form.
-                    if (_inputs.length > 4)
-                      DropdownButtonFormField<String>(
-                        initialValue: _selectedMode,
-                        isExpanded: true,
-                        decoration: const InputDecoration(isDense: true, border: OutlineInputBorder()),
-                        items: [for (final mode in _inputs.keys)
-                          DropdownMenuItem(value: mode, enabled: _enabled(mode), child: Text(_enabled(mode) ? mode : '$mode (Unavailable)', overflow: TextOverflow.ellipsis))],
-                        onChanged: (mode) { if (mode != null) { _selectMode(mode); } },
-                      )
-                    else
-                      Row(children: [
-                        for (final mode in _inputs.keys)
-                          Expanded(child: Padding(
-                            padding: const EdgeInsets.only(right: 4),
-                            child: ChoiceChip(
-                              label: Text(mode, maxLines: 1, overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontSize: 12)),
-                              selected: _selectedMode == mode,
-                              selectedColor: const Color(0xffe0f2e8),
-                              backgroundColor: Colors.white,
-                              checkmarkColor: green,
-                              visualDensity: VisualDensity.compact,
-                              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              onSelected: _enabled(mode) ? (_) => _selectMode(mode) : null,
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                            ),
-                          )),
-                      ]),
-                    if (widget.modes.any((mode) => !_enabled(mode)))
-                      Padding(
-                        padding: const EdgeInsets.only(top: 4),
-                        child: Text(widget.modes.where((mode) => !_enabled(mode)).map((mode) => '$mode: ${_reason(mode)}').join(' · '),
-                          maxLines: 2, overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 11, color: muted)),
-                      ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      key: ValueKey(_selectedMode),
-                      controller: selectedInput,
-                      enabled: _enabled(_selectedMode),
-                      readOnly: !_cash(_selectedMode),
-                      textAlign: TextAlign.right,
-                      focusNode: _amountFocus,
-                      autofocus: true,
-                      keyboardType: TextInputType.numberWithOptions(decimal: activeCurrency != 'KHR'),
-                      decoration: InputDecoration(
-                        labelText: 'Amount Received ($activeCurrency)',
-                        hintText: '0',
-                        isDense: true,
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                        prefixText: activeCurrency == 'USD' ? r'$ ' : activeCurrency == 'KHR' ? '៛ ' : '',
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                        errorText: _amount(_selectedMode) == null ? 'Enter a valid amount' : null,
-                      ),
-                      style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
-                      onChanged: (_) => setState(() {}),
-                    ),
-                    const SizedBox(height: 6),
-                    summaryLine('Total received', received),
-                    const SizedBox(height: 3),
-                    summaryLine('Balance', remaining),
-                    const SizedBox(height: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: invalid || short ? const Color(0xfffff2f2) : const Color(0xffeaf6ef),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Row(children: [
-                        Expanded(child: Text(invalid ? 'Check payment amounts' : short ? 'Balance' : 'Change',
-                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: statusColor))),
-                        Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                          Text(_money(short ? displayAmount(statusAmount, statusCurrency) : nativeChange, statusCurrency), textAlign: TextAlign.right,
-                            style: TextStyle(fontSize: 23, fontWeight: FontWeight.bold, color: statusColor)),
-                          if (other != null)
-                            Text(_money(short ? displayAmount(statusAmount, statusOther) : (nativeChange == null ? null : _convert(nativeChange, statusCurrency, statusOther)), statusOther), textAlign: TextAlign.right,
-                              style: TextStyle(fontSize: 12, color: statusColor)),
-                        ]),
-                      ]),
-                    ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: _remark,
-                      maxLength: 500,
-                      maxLines: 1,
-                      decoration: InputDecoration(labelText: 'Remark (optional)', counterText: '', isDense: true, border: const OutlineInputBorder()),
-                      onChanged: (_) => setState(() {}),
-                    ),
-                    const SizedBox(height: 10),
-                    SizedBox(height: 40, child: FilledButton(
-                      style: FilledButton.styleFrom(backgroundColor: green,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8))),
-                      onPressed: canComplete ? () {
-                        final amount = _amount(_selectedMode);
-                        if (amount == null || amount <= Decimal.zero) return;
-                        final amounts = <String, double>{_selectedMode: double.parse(amount.toString())};
-                        Navigator.pop(context, <String, dynamic>{
-                          'tenders': amounts,
-                          'change_currency': widget.currency,
-                          'change_amount': double.parse(nativeChange.toString()),
-                          'remark': _remark.text.trim(),
-                        });
-                      } : null,
-                      child: const Text('Complete payment and print', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                    )),
-                  ]),
-                ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      insetPadding: const EdgeInsets.all(16),
+      child: SizedBox(
+        width: 440,
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Container(
+            color: red,
+            height: 40,
+            padding: const EdgeInsets.only(left: 12, right: 2),
+            child: Row(children: [
+              const Expanded(child: Text('Payment (F8)',
+                style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold))),
+              IconButton(tooltip: 'Close', onPressed: () => Navigator.pop(context),
+                icon: const Icon(Icons.close, color: Colors.white, size: 20)),
+            ]),
+          ),
+          Flexible(child: SingleChildScrollView(
+            padding: const EdgeInsets.all(12),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+              Row(children: [
+                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(widget.customer, maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                  const Text('Amount Due', style: TextStyle(color: muted, fontSize: 12)),
+                ])),
+                const SizedBox(width: 8),
+                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                  FittedBox(fit: BoxFit.scaleDown, child: Text(_money(displayAmount(payable, primary), primary),
+                    style: const TextStyle(fontSize: 30, color: green, fontWeight: FontWeight.bold))),
+                  if (other != null) Text(_money(totalSecondary, other),
+                    style: const TextStyle(color: muted, fontSize: 13)),
+                ])),
               ]),
-            ),
-          );
-        },
+              const Divider(height: 14),
+              if (_inputs.length > 4)
+                DropdownButtonFormField<String>(
+                  initialValue: _selectedMode,
+                  isExpanded: true,
+                  decoration: const InputDecoration(contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 6)),
+                  items: [for (final mode in _inputs.keys)
+                    DropdownMenuItem(value: mode, enabled: _enabled(mode),
+                      child: Tooltip(message: _enabled(mode) ? mode : _reason(mode),
+                        child: Text(mode, overflow: TextOverflow.ellipsis)))],
+                  onChanged: (mode) {
+                    if (mode != null) {
+                      _selectMode(mode);
+                    }
+                  },
+                )
+              else
+                Wrap(spacing: 6, runSpacing: 4, children: [
+                  for (final mode in _inputs.keys)
+                    Tooltip(message: _enabled(mode) ? mode : _reason(mode),
+                      child: ChoiceChip(
+                        label: Text(mode, style: const TextStyle(fontSize: 12)),
+                        selected: _selectedMode == mode,
+                        selectedColor: const Color(0xffe0f2e8),
+                        checkmarkColor: green,
+                        visualDensity: VisualDensity.compact,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        onSelected: _enabled(mode) ? (_) => _selectMode(mode) : null,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+                      )),
+                ]),
+              if (!_inputs.keys.any(_enabled))
+                const Padding(padding: EdgeInsets.only(top: 4),
+                  child: Text('No available payment method.', style: TextStyle(color: red, fontSize: 12))),
+              const SizedBox(height: 10),
+              TextField(
+                key: ValueKey(_selectedMode),
+                controller: selectedInput,
+                enabled: _enabled(_selectedMode),
+                readOnly: !_cash(_selectedMode),
+                textAlign: TextAlign.right,
+                focusNode: _amountFocus,
+                autofocus: true,
+                keyboardType: TextInputType.numberWithOptions(decimal: activeCurrency != 'KHR'),
+                inputFormatters: [
+                  TextInputFormatter.withFunction((oldValue, newValue) {
+                    final text = String.fromCharCodes(newValue.text.runes.map((r) =>
+                      r >= 0x1040 && r <= 0x1049 ? r - 0x1040 + 48 :
+                      r >= 0x17e0 && r <= 0x17e9 ? r - 0x17e0 + 48 : r));
+                    final valid = activeCurrency == 'KHR'
+                      ? RegExp(r'^\d{0,12}$').hasMatch(text)
+                      : RegExp(r'^\d{0,12}(\.\d{0,2})?$').hasMatch(text);
+                    return valid ? newValue.copyWith(text: text, composing: TextRange.empty) : oldValue;
+                  }),
+                ],
+                decoration: InputDecoration(
+                  labelText: 'Received ($activeCurrency)',
+                  hintText: '0',
+                  prefixText: activeCurrency == 'USD' ? r'$ ' : activeCurrency == 'KHR' ? '៛ ' : '',
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                  errorText: _amount(_selectedMode) == null ? 'Invalid amount' : null,
+                ),
+                style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+                onChanged: (_) => setState(() {}),
+                onSubmitted: (_) => complete(),
+              ),
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: invalid || short ? const Color(0xfffff2f2) : const Color(0xffeaf6ef),
+                  borderRadius: BorderRadius.circular(6)),
+                child: Row(children: [
+                  Expanded(child: Text(invalid ? 'Invalid amount' : short ? 'Balance' : 'Change',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: statusColor))),
+                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                    FittedBox(fit: BoxFit.scaleDown, child: Text(_money(statusAmount, statusCurrency),
+                      style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold, color: statusColor))),
+                    if (other != null)
+                      Text(_money(statusAmount == null ? null : _convert(statusAmount, statusCurrency, statusOther), statusOther),
+                        style: TextStyle(fontSize: 12, color: statusColor)),
+                  ])),
+                ]),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _remark, maxLength: 500, maxLines: 1,
+                decoration: const InputDecoration(hintText: 'Remark (optional)', counterText: '',
+                  contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8)),
+                style: const TextStyle(fontSize: 13),
+              ),
+              const SizedBox(height: 8),
+              SizedBox(height: 38, child: FilledButton(
+                onPressed: canComplete ? complete : null,
+                child: const Text('Complete & Print', style: TextStyle(fontWeight: FontWeight.w600)),
+              )),
+            ]),
+          )),
+        ]),
       ),
     );
   }
