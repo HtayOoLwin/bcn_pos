@@ -1258,7 +1258,9 @@ class _ItemResultsState extends State<_ItemResults> {
 
   void _addSelected() {
     if (_busy || _selected < 0 || _selected >= _rows.length ||
-        !widget.canAdd(_rows[_selected])) return;
+        !widget.canAdd(_rows[_selected])) {
+      return;
+    }
     Navigator.pop(context, _rows[_selected]);
   }
 
@@ -1286,7 +1288,9 @@ class _ItemResultsState extends State<_ItemResults> {
     final rate = item.rate;
     final exchange = widget.exchange;
     if (exchange == null || rate == null || !rate.isFinite ||
-        !LiveExchange.supports(item.currency)) return null;
+        !LiveExchange.supports(item.currency)) {
+      return null;
+    }
     final other = item.currency == 'USD' ? 'KHR' : 'USD';
     final converted = exchange.convert(Decimal.parse(rate.toString()), item.currency, other);
     return converted == null ? null : _money(converted, other);
