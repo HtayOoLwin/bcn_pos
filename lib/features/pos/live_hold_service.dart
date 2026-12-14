@@ -9,13 +9,13 @@ typedef HeldLine = ({LiveItem item, int qty});
 
 class HeldSale {
   HeldSale({required this.id, required this.created, required this.customer,
-    required this.lines, required this.total});
-  final String id, created, total;
+    required this.lines, required this.total, this.remark = ''});
+  final String id, created, total, remark;
   final Customer customer;
   final List<HeldLine> lines;
 
   Map<String, dynamic> toMap() => {
-    'id': id, 'created': created, 'total': total,
+    'id': id, 'created': created, 'total': total, 'remark': remark,
     'customer': {
       'code': customer.code, 'name': customer.name, 'phone': customer.phone,
       'currency': customer.currency, 'group': customer.group, 'qr': customer.qr,
@@ -43,6 +43,7 @@ class HeldSale {
     if (lines.isEmpty) throw const FormatException('Empty held sale');
     return HeldSale(id: data['id'] as String, created: data['created'] as String,
       total: data['total'] as String, lines: lines,
+      remark: data['remark'] is String ? data['remark'] as String : '',
       customer: Customer(c['code'] as String, c['name'] as String,
         c['phone'] as String, c['currency'] as String, c['group'] as String, c['qr'] as String));
   }

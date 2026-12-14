@@ -20,6 +20,7 @@ import 'live_payment_dialog.dart';
 import 'live_payment_service.dart';
 import 'live_payment_status_dialog.dart';
 import 'live_hold_service.dart';
+import 'live_hold_dialog.dart';
 import 'live_recall_dialog.dart';
 import 'package:uuid/uuid.dart';
 
@@ -552,12 +553,35 @@ class _LiveCartPageState extends State<LiveCartPage> {
       return;
     }
     setState(() => _busy = true);
+    var saved = false;
     try {
       final id = _recalledId ?? const Uuid().v4();
+      final customer = _customer;
+      final lines = List<HeldLine>.of(_cart);
+      final total = _displayTotal;
+      final primary = _primaryCurrency;
+      final secondary = _secondaryCurrency;
+      final amount = _money(_converted(total, primary), primary);
+      final otherAmount = secondary == null ? null : _money(_converted(total, secondary), secondary);
+      final previous = _held.where((sale) => sale.id == id).firstOrNull;
+      final remark = await showDialog<String>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => LiveHoldDialog(
+          customer: customer.name,
+          lineCount: lines.length,
+          qty: lines.fold<int>(0, (sum, row) => sum + row.qty),
+          amount: amount,
+          secondaryAmount: otherAmount,
+          initialRemark: previous?.remark ?? '',
+        ),
+      );
+      if (!mounted || remark == null) return;
       final sale = HeldSale(id: id, created: DateTime.now().toIso8601String(),
-        customer: _customer, lines: List.of(_cart), total: _displayTotal.toString());
+        customer: customer, lines: lines, total: total.toString(), remark: remark);
       final next = [sale, ..._held.where((s) => s.id != id)];
       await _holdService.save(next);
+      saved = true;
       if (!mounted) return;
       setState(() {
         _held = next;
@@ -569,10 +593,19 @@ class _LiveCartPageState extends State<LiveCartPage> {
         _clearSuggestions();
       });
       _schedulePreview();
-      _showSearchError('Sale held on this device.');
+      await showPaymentNotice(context, notice: PaymentNotice.holdSuccess,
+        invoice: 'HOLD-${id.substring(0, id.length < 8 ? id.length : 8).toUpperCase()}',
+        amount: amount, secondaryAmount: otherAmount,
+        message: remark.isEmpty ? null : remark);
     } catch (error) {
-      _showSearchError('Could not save sale. Cart retained.');
       debugPrint('Hold sale: $error');
+      if (!mounted) return;
+      if (saved) {
+        _showSearchError('Sale held on this device.');
+      } else {
+        await showPaymentNotice(context, notice: PaymentNotice.holdFailed,
+          message: 'Could not save sale. Cart retained.');
+      }
     } finally {
       if (mounted) {
         setState(() => _busy = false);

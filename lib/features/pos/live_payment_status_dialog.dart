@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../core/theme.dart';
 
-enum PaymentNotice { success, failed, pending, printFailed }
+enum PaymentNotice { success, failed, pending, printFailed, holdSuccess, holdFailed }
 
 Future<bool> showPaymentNotice(
   BuildContext context, {
@@ -40,11 +40,12 @@ class _PaymentNoticeDialog extends StatefulWidget {
 class _PaymentNoticeDialogState extends State<_PaymentNoticeDialog> {
   Timer? _timer;
   bool _closing = false;
-  bool get _success => widget.notice == PaymentNotice.success;
+  bool get _success => widget.notice == PaymentNotice.success ||
+      widget.notice == PaymentNotice.holdSuccess;
   bool get _printFailed => widget.notice == PaymentNotice.printFailed;
   Color get _accent => switch (widget.notice) {
-    PaymentNotice.success => green,
-    PaymentNotice.failed => red,
+    PaymentNotice.success || PaymentNotice.holdSuccess => green,
+    PaymentNotice.failed || PaymentNotice.holdFailed => red,
     _ => const Color(0xffd97706),
   };
 
@@ -76,6 +77,8 @@ class _PaymentNoticeDialogState extends State<_PaymentNoticeDialog> {
       PaymentNotice.failed => ('Payment Failed', Icons.cancel),
       PaymentNotice.pending => ('Payment Pending', Icons.schedule),
       PaymentNotice.printFailed => ('Printing Failed', Icons.print_outlined),
+      PaymentNotice.holdSuccess => ('Hold Successful', Icons.check_circle),
+      PaymentNotice.holdFailed => ('Hold Failed', Icons.cancel),
     };
     final action = _success ? 'Done' : widget.action;
     return CallbackShortcuts(
@@ -125,8 +128,14 @@ class _PaymentNoticeDialogState extends State<_PaymentNoticeDialog> {
                   width: double.infinity,
                   padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(color: const Color(0xfff4f5f7), borderRadius: BorderRadius.circular(6)),
-                  child: Text(widget.message!, textAlign: TextAlign.center,
-                    style: const TextStyle(fontSize: 12)),
+                  child: Column(crossAxisAlignment: widget.notice == PaymentNotice.holdSuccess
+                    ? CrossAxisAlignment.start : CrossAxisAlignment.center, children: [
+                    if (widget.notice == PaymentNotice.holdSuccess)
+                      const Text('Remark', style: TextStyle(color: muted, fontSize: 11)),
+                    Text(widget.message!, textAlign: widget.notice == PaymentNotice.holdSuccess
+                      ? TextAlign.start : TextAlign.center, maxLines: 3, overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 12)),
+                  ]),
                 ),
               ],
               const SizedBox(height: 12),

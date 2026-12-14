@@ -30,7 +30,7 @@ class _LiveRecallDialogState extends State<LiveRecallDialog> {
   List<HeldSale> get _filtered {
     final term = _search.text.trim().toLowerCase();
     return _sales.where((s) => [
-      _holdNo(s), s.id, s.customer.name, s.customer.code,
+      _holdNo(s), s.id, s.customer.name, s.customer.code, s.remark,
     ].any((v) => v.toLowerCase().contains(term))).toList();
   }
 
@@ -132,6 +132,15 @@ class _LiveRecallDialogState extends State<LiveRecallDialog> {
             Text(sale.customer.name, maxLines: 1, overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontWeight: FontWeight.bold)),
             Text(_date(sale), style: const TextStyle(fontSize: 12, color: muted)),
+            if (sale.remark.isNotEmpty) ...[
+              const SizedBox(height: 3),
+              Row(children: [
+                const Icon(Icons.notes, size: 14, color: muted),
+                const SizedBox(width: 4),
+                Expanded(child: Text(sale.remark, maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12, color: muted))),
+              ]),
+            ],
             const SizedBox(height: 2),
             Row(children: [
               Expanded(child: Text('${sale.lines.length} lines · ${_qty(sale)} qty',
@@ -157,6 +166,15 @@ class _LiveRecallDialogState extends State<LiveRecallDialog> {
       const SizedBox(height: 2),
       Text(sale.customer.name, maxLines: 1, overflow: TextOverflow.ellipsis,
         style: const TextStyle(fontWeight: FontWeight.w600)),
+      if (sale.remark.isNotEmpty) ...[
+        const SizedBox(height: 4),
+        Tooltip(message: sale.remark, child: Container(
+          padding: const EdgeInsets.all(6),
+          decoration: BoxDecoration(color: const Color(0xfff4f5f7), borderRadius: BorderRadius.circular(5)),
+          child: Text(sale.remark, maxLines: 2, overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 12)),
+        )),
+      ],
       const SizedBox(height: 8),
       Container(color: const Color(0xfff1f3f5), padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
         child: const Row(children: [
@@ -225,7 +243,7 @@ class _LiveRecallDialogState extends State<LiveRecallDialog> {
             Expanded(child: TextField(controller: _search, enabled: !_deleting,
               onChanged: (_) => setState(() { _selectedId = null; _error = null; }),
               decoration: const InputDecoration(prefixIcon: Icon(Icons.search),
-                hintText: 'Search customer or hold no.', isDense: true,
+                hintText: 'Search customer, hold no. or remark', isDense: true,
                 contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
                 border: OutlineInputBorder()))),
             const SizedBox(width: 8),
