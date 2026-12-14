@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:decimal/decimal.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -6,6 +7,7 @@ import 'package:intl/intl.dart';
 import '../../core/theme.dart';
 import '../auth/auth_session.dart';
 import 'pos_bootstrap.dart';
+import 'live_exchange.dart';
 
 Future<Map<String, dynamic>> shiftRequest(
   AuthSession session, PosBootstrap setup, String action, {
@@ -46,10 +48,11 @@ Future<Map<String, dynamic>> shiftRequest(
 }
 
 class ShiftDialog extends StatefulWidget {
-  const ShiftDialog({super.key, required this.session, required this.setup, required this.opening});
+  const ShiftDialog({super.key, required this.session, required this.setup, required this.opening, this.exchange});
   final AuthSession session;
   final PosBootstrap setup;
   final bool opening;
+  final LiveExchange? exchange;
 
   @override
   State<ShiftDialog> createState() => _ShiftDialogState();
@@ -65,6 +68,17 @@ class _ShiftDialogState extends State<ShiftDialog> {
   String? _status;
   String? _closingName;
   bool _uncertain = false;
+  LiveExchange? _exchange;
+
+  Future<void> _loadExchange() async {
+    if (!LiveExchange.supports(widget.setup.currency)) return;
+    try {
+      final rate = await LiveExchange.load(widget.session);
+      if (mounted) setState(() => _exchange = rate);
+    } catch (_) {
+      // Keep the base total available even when conversion is unavailable.
+    }
+  }
 
   @override
   void initState() {
@@ -74,7 +88,9 @@ class _ShiftDialogState extends State<ShiftDialog> {
         _inputs[mode] = TextEditingController(text: '0.00');
       }
     } else {
+      _exchange = widget.exchange;
       _load();
+      if (_exchange == null) _loadExchange();
     }
   }
 
@@ -224,6 +240,11 @@ class _ShiftDialogState extends State<ShiftDialog> {
     });
   }
 
+  bool _validActual(TextEditingController input) {
+    final value = _parseAmount(input.text);
+    return value != null && value.isFinite && value >= 0 && value <= 1000000000000;
+  }
+
   Widget _amountField(TextEditingController input, String mode) => Focus(
     onFocusChange: (focused) {
       if (!focused && mounted && identical(_inputs[mode], input)) {
@@ -246,12 +267,18 @@ class _ShiftDialogState extends State<ShiftDialog> {
       ],
       style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
       decoration: InputDecoration(
-        hintText: '0.00',
+        hintText: widget.opening ? '0.00' : 'Enter amount',
+        hintStyle: widget.opening ? null : const TextStyle(color: muted, fontSize: 11),
+        suffixIcon: widget.opening ? null : Icon(
+          _validActual(input) ? Icons.check_circle : Icons.circle_outlined,
+          size: 15, color: _validActual(input) ? green : const Color(0xffd97706)),
+        suffixIconConstraints: const BoxConstraints(minWidth: 24, minHeight: 24),
         isDense: true,
         contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
         border: OutlineInputBorder(borderRadius: BorderRadius.circular(5)),
         filled: true,
-        fillColor: Colors.white,
+        fillColor: widget.opening ? Colors.white : _validActual(input)
+          ? const Color(0xffeaf6ef) : const Color(0xfffff4df),
       ),
       onChanged: (_) => setState(() {}),
     ),
@@ -338,13 +365,35 @@ class _ShiftDialogState extends State<ShiftDialog> {
     );
   }
 
+  String _salesMoney(Decimal? amount, String currency) {
+    if (amount == null) return '—';
+    return NumberFormat.currency(locale: 'en_US',
+      symbol: currency == 'USD' ? r'$' : currency == 'KHR' ? '៛' : '$currency ',
+      decimalDigits: currency == 'KHR' ? 0 : 2).format(double.parse(amount.toString()));
+  }
+
+  Widget _salesTotal() {
+    final currency = widget.setup.currency;
+    final total = Decimal.tryParse(_summary!['grand_total'].toString());
+    final other = currency == 'USD' ? 'KHR' : currency == 'KHR' ? 'USD' : null;
+    final converted = total == null || other == null ? null : _exchange?.convert(total, currency, other);
+    return Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+      const Text('Total Sales', style: TextStyle(color: muted, fontSize: 11)),
+      FittedBox(fit: BoxFit.scaleDown, child: Text(_salesMoney(total, currency),
+        style: const TextStyle(color: green, fontWeight: FontWeight.bold, fontSize: 17))),
+      if (other != null)
+        Text(converted == null ? '$other —' : '≈ ${_salesMoney(converted, other)}',
+          textAlign: TextAlign.right, style: const TextStyle(color: muted, fontSize: 12)),
+    ]);
+  }
+
   Widget _summaryStrip() => Container(
     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
     decoration: BoxDecoration(color: const Color(0xfff4f5f7), borderRadius: BorderRadius.circular(6)),
     child: Row(children: [
       Expanded(flex: 2, child: _summaryValue('Opening Entry', widget.setup.openingEntry ?? '—')),
       Expanded(child: _summaryValue('Invoices', '${_summary!['invoice_count']}')),
-      Expanded(child: _summaryValue('Total Sales', '${_formatAmount(_summary!['grand_total'])} ${widget.setup.currency}')),
+      Expanded(flex: 2, child: _salesTotal()),
     ]),
   );
 
@@ -395,8 +444,14 @@ class _ShiftDialogState extends State<ShiftDialog> {
                   const SizedBox(height: 8),
                 ],
                 if (widget.opening || _summary != null) ...[
-                  Text(_currencyLabel, textAlign: TextAlign.right,
-                    style: const TextStyle(color: muted, fontSize: 11)),
+                  Row(children: [
+                    if (!widget.opening)
+                      Expanded(child: Text('Actual: ${_inputs.values.where(_validActual).length}/${_inputs.length} entered',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600,
+                          color: _inputs.values.every(_validActual) ? green : const Color(0xffd97706)))),
+                    if (widget.opening) const Spacer(),
+                    Text(_currencyLabel, style: const TextStyle(color: muted, fontSize: 11)),
+                  ]),
                   const SizedBox(height: 4),
                   _paymentTable(),
                 ],
