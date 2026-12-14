@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import '../auth/auth_session.dart';
 import 'pos_bootstrap.dart';
 import 'local_catalog.dart';
@@ -35,6 +36,9 @@ class LiveCatalog {
   late final LocalCatalog local = LocalCatalog(session, setup);
   static const pageSize = 15;
   static const _cacheLifetime = Duration(seconds: 60);
+  static const _cacheCapacity = 5000;
+
+  void clearExactCache() => _exactCache.clear();
   final _exactCache = <String, ({LiveItem item, DateTime expires})>{};
 
   static String scanTerm(String value) {
@@ -63,6 +67,9 @@ class LiveCatalog {
       _exactCache.remove(key);
       return null;
     }
+    // Refresh LRU position, but do not extend the price TTL.
+    _exactCache.remove(key);
+    _exactCache[key] = entry;
     return entry.item;
   }
 
@@ -80,18 +87,45 @@ class LiveCatalog {
   void rememberExact(String term, LiveItem item) {
     final key = normalize(term);
     if (key.isEmpty) return;
-    if (_exactCache.length >= 500) _exactCache.clear();
+    _exactCache.remove(key);
+    if (_exactCache.length >= _cacheCapacity) {
+      _exactCache.remove(_exactCache.keys.first);
+    }
     _exactCache[key] = (item: item, expires: DateTime.now().add(_cacheLifetime));
   }
 
   Future<List<LiveItem>> search(String term, {int offset = 0}) async {
+    final watch = Stopwatch()..start();
     if (offset == 0 && term.trim().isNotEmpty) {
-      final rows = local.lookup(scanTerm(term));
-      if (rows.length == 1) {
-        final item = LiveItem.fromMap(rows.single);
-        if (item.rate != null && item.currency == setup.currency) return [item];
+      final normalized = scanTerm(term);
+      try {
+        final barcodeRows = local.lookupBarcode(normalized);
+        if (barcodeRows.length == 1) {
+          final item = LiveItem.fromMap(barcodeRows.single);
+          if (item.rate != null && item.rate!.isFinite && item.rate! >= 0 &&
+              item.currency == setup.currency && item.uom.isNotEmpty) {
+            if (kDebugMode) debugPrint('POS_SCAN source=sqlite_barcode elapsed_ms=${watch.elapsedMicroseconds / 1000}');
+            return [item];
+          }
+        }
+        // Preserve the online fallback for ambiguous barcodes or items
+        // requiring special UOM/price handling.
+        if (barcodeRows.isEmpty) {
+          final rows = local.lookup(normalized);
+          if (rows.length == 1) {
+            final item = LiveItem.fromMap(rows.single);
+            if (item.rate != null && item.currency == setup.currency) {
+              if (kDebugMode) debugPrint('POS_SCAN source=sqlite_exact elapsed_ms=${watch.elapsedMicroseconds / 1000}');
+              return [item];
+            }
+          }
+        }
+        if (kDebugMode) debugPrint('POS_SCAN source=sqlite_miss ready=${local.ready} barcode_matches=${barcodeRows.length} elapsed_ms=${watch.elapsedMicroseconds / 1000}');
+      } catch (error) {
+        if (kDebugMode) debugPrint('POS_SCAN local_lookup_failed=${error.runtimeType}; online fallback');
       }
     }
+    final onlineWatch = Stopwatch()..start();
     final response = await session.client.get<Map<String, dynamic>>(
       'api/method/erpnext.selling.page.point_of_sale.point_of_sale.get_items',
       queryParameters: {
@@ -103,6 +137,7 @@ class LiveCatalog {
         'search_term': scanTerm(term),
       },
     );
+    if (kDebugMode) debugPrint('POS_SCAN source=erpnext_api elapsed_ms=${onlineWatch.elapsedMicroseconds / 1000} total_ms=${watch.elapsedMicroseconds / 1000}');
     final message = response.data?['message'];
     if (message is List && message.isEmpty) return [];
     if (message is! Map || message['items'] is! List) {
