@@ -42,6 +42,7 @@ class LocalCatalog {
     if (meta.isNotEmpty) {
       _validUntil = DateTime.fromMillisecondsSinceEpoch(meta.first['completed_at'] as int).add(maxAge);
       _ready = true;
+      warmUpBarcode();
     }
   }
 
@@ -128,6 +129,7 @@ class LocalCatalog {
       }
       _ready = true;
       _validUntil = started.add(maxAge);
+      warmUpBarcode();
     } catch (_) {
       final db = _db;
       if (!_closed && db != null && generation != null) {
@@ -138,6 +140,38 @@ class LocalCatalog {
     } finally {
       _syncing = false;
     }
+  }
+
+  // Warm only the indexed barcode path; never preload the entire catalog.
+  void warmUpBarcode() {
+    final db = _db;
+    if (!ready || db == null) return;
+    try {
+      final sample = db.select(
+        'SELECT b.barcode FROM catalog_meta m JOIN catalog_barcodes b ON b.scope=m.scope AND b.generation=m.generation WHERE m.scope=? LIMIT 1',
+        [_scope],
+      );
+      if (sample.isNotEmpty) lookupBarcode(sample.first['barcode'] as String);
+    } catch (_) {
+      // A failed warm-up must not prevent selling or syncing.
+    }
+  }
+
+  List<Map<String, Object?>> lookupBarcode(String barcode) {
+    final db = _db;
+    final term = barcode.trim();
+    if (!ready || db == null || term.isEmpty) return [];
+    // Use the composite primary key on (scope, generation, barcode, code).
+    // Two matches are sufficient to detect ambiguity; never choose one blindly.
+    final rows = db.select(
+      'SELECT i.code, i.name, i.uom, i.currency, i.rate FROM catalog_meta m JOIN catalog_barcodes b ON b.scope=m.scope AND b.generation=m.generation JOIN catalog_items i ON i.scope=b.scope AND i.generation=b.generation AND i.code=b.code WHERE m.scope=? AND b.barcode=? LIMIT 2',
+      [_scope, term],
+    );
+    return rows.map((row) => <String, Object?>{
+      'item_code': row['code'], 'item_name': row['name'],
+      'uom': row['uom'], 'currency': row['currency'],
+      'price_list_rate': row['rate'], 'barcode': term,
+    }).toList();
   }
 
   List<Map<String, Object?>> lookup(String term, {bool prefix = false, int offset = 0}) {
