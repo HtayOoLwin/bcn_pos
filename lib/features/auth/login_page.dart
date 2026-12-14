@@ -480,15 +480,24 @@ class _BrandPanel extends StatelessWidget {
             const Text('Fast. Reliable. Connected.', style: TextStyle(color: Colors.white70)),
             const SizedBox(height: 24),
             const Divider(color: Colors.white38),
-            for (final feature in ['Fast Barcode Scanning', 'Offline Ready Architecture', 'ERPNext Integration', 'Multi-Currency Support'])
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                  const Icon(Icons.check_circle_outline, color: Colors.white, size: 18),
-                  const SizedBox(width: 10),
-                  Text(feature, style: const TextStyle(color: Colors.white)),
-                ]),
+            Center(
+              child: IntrinsicWidth(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final feature in ['Fast Barcode Scanning', 'Offline Ready Architecture', 'ERPNext Integration', 'Multi-Currency Support'])
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          const Icon(Icons.check_circle_outline, color: Colors.white, size: 18),
+                          const SizedBox(width: 10),
+                          Expanded(child: Text(feature, style: const TextStyle(color: Colors.white))),
+                        ]),
+                      ),
+                  ],
+                ),
               ),
+            ),
           ],
         ),
       ),
