@@ -88,9 +88,6 @@ class LivePaymentService {
       // corrected payment if no invoice exists. Never do this on retry.
       if (rejected && status?['status'] == 'Missing') {
         await _clear();
-      } else if (code == 404 && status == null) {
-        // The payment endpoint is not installed; no submission could occur.
-        await _clear();
       }
       rethrow;
     }
@@ -99,10 +96,10 @@ class LivePaymentService {
   Future<Map<String, dynamic>> checkStatus(Map<String, dynamic> payload) =>
       _request(payload, 'status');
 
-  Future<Map<String, dynamic>> resume(Map<String, dynamic> payload) async {
+  Future<Map<String, dynamic>> resume(Map<String, dynamic> payload, {bool allowRetry = true}) async {
     final status = await _request(payload, 'status');
     if (status['status'] == 'Submitted') return _accepted(status);
-    if (status['status'] != 'Missing') {
+    if (status['status'] != 'Missing' || !allowRetry) {
       throw const FormatException('Existing invoice needs administrator review.');
     }
     // The cashier explicitly chose to retry. Reuse the exact original request.
