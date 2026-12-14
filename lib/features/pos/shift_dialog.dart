@@ -60,6 +60,7 @@ class _ShiftDialogState extends State<ShiftDialog> {
   List<Map<String, dynamic>> _rows = [];
   Map<String, dynamic>? _summary;
   bool _busy = false;
+  bool _submitting = false;
   String? _error;
   String? _status;
   String? _closingName;
@@ -165,7 +166,7 @@ class _ShiftDialogState extends State<ShiftDialog> {
       );
       if (confirmed != true || !mounted) return;
     }
-    setState(() { _busy = true; _error = null; });
+    setState(() { _busy = true; _submitting = true; _error = null; });
     try {
       final result = await shiftRequest(widget.session, widget.setup,
         widget.opening ? 'open' : 'close',
@@ -190,7 +191,7 @@ class _ShiftDialogState extends State<ShiftDialog> {
         });
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) setState(() { _busy = false; _submitting = false; });
     }
   }
 
@@ -399,7 +400,7 @@ class _ShiftDialogState extends State<ShiftDialog> {
                   const SizedBox(height: 4),
                   _paymentTable(),
                 ],
-                if (_busy) ...[
+                if (_busy && widget.opening) ...[
                   const SizedBox(height: 8),
                   const LinearProgressIndicator(),
                 ],
@@ -424,7 +425,10 @@ class _ShiftDialogState extends State<ShiftDialog> {
               child: Row(children: [
                 if (!widget.opening)
                   OutlinedButton.icon(onPressed: _busy ? null : _load,
-                    icon: const Icon(Icons.refresh, size: 18), label: const Text('Refresh')),
+                    icon: _busy && !_submitting
+                      ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.refresh, size: 18),
+                    label: const Text('Refresh')),
                 const Spacer(),
                 if (widget.opening)
                   OutlinedButton(onPressed: _busy || _uncertain ? null : _reset, child: const Text('Reset'))
@@ -434,8 +438,10 @@ class _ShiftDialogState extends State<ShiftDialog> {
                 FilledButton.icon(
                   style: FilledButton.styleFrom(backgroundColor: _accent, foregroundColor: Colors.white),
                   onPressed: _busy || _uncertain || (!widget.opening && _summary == null) ? null : _submit,
-                  icon: Icon(widget.opening ? Icons.login : Icons.lock_outline, size: 18),
-                  label: Text(widget.opening ? 'Open Shift' : 'Close Shift'),
+                  icon: !widget.opening && _submitting
+                    ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                    : Icon(widget.opening ? Icons.login : Icons.lock_outline, size: 18),
+                  label: Text(widget.opening ? 'Open Shift' : _submitting ? 'Closing...' : 'Close Shift'),
                 ),
               ]),
             ),
