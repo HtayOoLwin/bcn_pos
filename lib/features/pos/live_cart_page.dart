@@ -773,7 +773,8 @@ class _LiveCartPageState extends State<LiveCartPage> {
 
   Future<void> _resolvePending(Map<String, dynamic> pending) async {
     var message = 'Awaiting confirmation';
-    while (mounted) {
+    while (true) {
+      if (!mounted) return;
       final check = await showPaymentNotice(context, notice: PaymentNotice.pending,
         message: message, action: 'Check Status');
       if (!check || !mounted) return;
