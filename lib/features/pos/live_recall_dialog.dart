@@ -78,13 +78,13 @@ class _LiveRecallDialogState extends State<LiveRecallDialog> {
     if (_deleting) return;
     final confirmed = await showDialog<bool>(context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Delete held sale?'),
+        title: const Text('Cancel hold sale?'),
         content: Text('${_holdNo(sale)} · ${sale.customer.name}\nThis removes the saved cart from this device. Submitted invoices are not deleted.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true),
             style: FilledButton.styleFrom(backgroundColor: red),
-            child: const Text('Delete Sale')),
+            child: const Text('Cancel Hold Sale')),
         ],
       ),
     );
@@ -98,7 +98,7 @@ class _LiveRecallDialogState extends State<LiveRecallDialog> {
         _selectedId = null;
       });
     } catch (_) {
-      if (mounted) setState(() => _error = 'Could not delete sale. Saved cart retained.');
+      if (mounted) setState(() => _error = 'Could not cancel hold sale. Saved cart retained.');
     } finally {
       if (mounted) setState(() => _deleting = false);
     }
@@ -255,7 +255,7 @@ class _LiveRecallDialogState extends State<LiveRecallDialog> {
         const Divider(height: 20),
         Padding(padding: const EdgeInsets.fromLTRB(14, 0, 14, 12), child: Row(children: [
           OutlinedButton.icon(onPressed: selected == null || _deleting ? null : () => _delete(selected),
-            icon: const Icon(Icons.delete_outline), label: Text(_deleting ? 'Deleting...' : 'Delete Sale'),
+            icon: const Icon(Icons.delete_outline), label: Text(_deleting ? 'Cancelling...' : 'Cancel Hold Sale'),
             style: OutlinedButton.styleFrom(foregroundColor: red)),
           const Spacer(),
           OutlinedButton(onPressed: _deleting ? null : () => Navigator.pop(context), child: const Text('Cancel')),
