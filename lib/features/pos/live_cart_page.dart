@@ -1033,7 +1033,9 @@ class _LiveCartPageState extends State<LiveCartPage> {
       child: Focus(
         child: Scaffold(body: Column(children: [
           PosHeader(customer: _customer, onCustomer: _busy ? null : _chooseCustomer, branch: setup.profile,
-            operatorLabel: '● Shift Open | ${widget.session.fullName}', onExit: _busy ? null : _exit, exitLabel: 'Sign Out',
+            operatorLabel: '● Shift Open', username: widget.session.user,
+            showCloseShift: true, showExit: true,
+            onExit: _busy ? null : _exit, exitLabel: 'Sign Out',
             onCloseShift: _busy ? null : _closeShift),
           Expanded(child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
@@ -1053,14 +1055,14 @@ class _LiveCartPageState extends State<LiveCartPage> {
                 Expanded(child: Text(_syncLabel, style: const TextStyle(color: muted, fontSize: 12))),
                 TextButton(onPressed: _syncing ? null : () => _syncCatalog(force: true), child: const Text('Sync items')),
               ]),
-              if (!_busy && _suggestions.isNotEmpty)
+              if (_suggestions.isNotEmpty)
                 SizedBox(height: 120, child: ListView.builder(
                   itemCount: _suggestions.length,
                   itemBuilder: (context, index) {
                     final item = _suggestions[index];
                     return ListTile(dense: true, title: Text(item.name), subtitle: Text(item.code),
                       trailing: Text(_money(item.rate, item.currency)),
-                      onTap: !_canAdd(item) ? null : () {
+                      onTap: _busy || !_canAdd(item) ? null : () {
                         _query.clear();
                         _addItem(item);
                         _restoreScanFocus();
