@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../core/theme.dart';
 import '../auth/auth_session.dart';
 import 'live_cart_page.dart';
 import 'pos_bootstrap.dart';
@@ -54,41 +55,94 @@ class _PosWorkspaceState extends State<PosWorkspace> {
     if (_setup.openingEntry != null) {
       return LiveCartPage(session: widget.session, setup: _setup);
     }
-    return Scaffold(
-      appBar: AppBar(title: Text('${_setup.profile} · Shift required')),
-      body: Center(child: SizedBox(width: 420, child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Icon(Icons.point_of_sale, size: 56),
-          const SizedBox(height: 16),
-          const Text('Open a POS shift before selling.'),
-          const SizedBox(height: 16),
-          if (_error != null) Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
-          if (_busy) const LinearProgressIndicator(),
-          SizedBox(
-            width: double.infinity,
-            height: 52,
-            child: FilledButton.icon(
-              onPressed: _busy ? null : _openShift,
-              icon: const Icon(Icons.lock_open, size: 22),
-              label: const Text('Open Shift'),
-              style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xff08784b),
-                foregroundColor: Colors.white,
-                textStyle: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+    return PopScope(
+      canPop: !_busy,
+      child: Scaffold(
+        appBar: AppBar(
+          automaticallyImplyLeading: false,
+          backgroundColor: red,
+          foregroundColor: Colors.white,
+          toolbarHeight: 58,
+          title: Row(children: [
+            const Icon(Icons.point_of_sale, size: 27),
+            const SizedBox(width: 10),
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('BCN POS', style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold)),
+              Text(_setup.profile, style: const TextStyle(fontSize: 12)),
+            ])),
+          ]),
+          actions: [
+            Text(widget.session.fullName, style: const TextStyle(color: Colors.white, fontSize: 13)),
+            const SizedBox(width: 12),
+            OutlinedButton.icon(
+              onPressed: _busy ? null : () => Navigator.pop(context),
+              style: OutlinedButton.styleFrom(
+                backgroundColor: Colors.transparent, foregroundColor: Colors.white,
+                side: const BorderSide(color: Colors.white70),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               ),
+              icon: const Icon(Icons.logout, size: 18),
+              label: const Text('Sign Out'),
+            ),
+            const SizedBox(width: 14),
+          ],
+        ),
+        body: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: Container(
+              width: 300,
+              padding: const EdgeInsets.all(18),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                border: Border.all(color: line),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Container(
+                  width: 58, height: 58,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(color: const Color(0xffe7f4ec),
+                    borderRadius: BorderRadius.circular(12)),
+                  child: const Icon(Icons.storefront, color: green, size: 32),
+                ),
+                const SizedBox(height: 10),
+                const Text('No Open Shift', style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 3),
+                Text(_setup.profile, style: const TextStyle(color: muted, fontSize: 13)),
+                const SizedBox(height: 14),
+                if (_error != null) ...[
+                  Text(_error!, textAlign: TextAlign.center, style: const TextStyle(color: red, fontSize: 12)),
+                  const SizedBox(height: 8),
+                ],
+                SizedBox(
+                  width: double.infinity,
+                  height: 42,
+                  child: FilledButton.icon(
+                    onPressed: _busy ? null : _openShift,
+                    icon: _busy ? const SizedBox(width: 17, height: 17,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                      : const Icon(Icons.login, size: 19),
+                    label: const Text('Open Shift'),
+                    style: FilledButton.styleFrom(backgroundColor: green, foregroundColor: Colors.white),
+                  ),
+                ),
+              ]),
             ),
           ),
-          const SizedBox(height: 12),
-          OutlinedButton.icon(
-            onPressed: _busy ? null : () => Navigator.pop(context),
-            icon: const Icon(Icons.arrow_back),
-            label: const Text('Back to Sign In'),
-            style: OutlinedButton.styleFrom(minimumSize: const Size(180, 44)),
+        ),
+        bottomNavigationBar: const ColoredBox(
+          color: Colors.white,
+          child: Padding(
+            padding: EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            child: Row(children: [
+              Text('BCN POS v1.0.0', style: TextStyle(color: muted, fontSize: 11)),
+              Spacer(),
+              Text('Powered by BCN', style: TextStyle(color: muted, fontSize: 11)),
+            ]),
           ),
-        ],
-      ))),
+        ),
+      ),
     );
   }
 }
