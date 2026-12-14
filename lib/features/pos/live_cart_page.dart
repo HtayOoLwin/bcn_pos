@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/services.dart';
 import 'package:decimal/decimal.dart';
 import '../../core/theme.dart';
@@ -56,9 +57,12 @@ class _LiveCartPageState extends State<LiveCartPage> {
       _syncLabel = 'Preparing local catalog';
     });
     try {
+      final watch = Stopwatch()..start();
       await _catalog.local.sync((count) {
         if (mounted) setState(() => _syncLabel = 'Syncing $count items');
       }, force: force);
+      _catalog.clearExactCache();
+      if (kDebugMode) debugPrint('POS_SCAN catalog_ready=${_catalog.local.ready} prepare_ms=${watch.elapsedMilliseconds}');
       if (mounted) setState(() => _syncLabel = _catalog.local.ready ? 'Local catalog ready' : 'Online search');
     } catch (_) {
       if (mounted) setState(() => _syncLabel = 'Sync failed · Online search available');
@@ -397,6 +401,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
     if ((_busy && !_searching) || _paymentLocked()) return;
     final term = _query.text.trim();
     if (_searching && term.isEmpty) return;
+    if (kDebugMode) debugPrint('POS_SCAN submitted length=${term.length} queued=${_pendingScans.length}');
     _query.clear();
     _clearSuggestions();
     _pendingScans.add(term);
@@ -434,9 +439,11 @@ class _LiveCartPageState extends State<LiveCartPage> {
   }
 
   Future<void> _processSearch(String term) async {
+    final watch = Stopwatch()..start();
     final cached = _catalog.cachedExact(term);
     if (cached != null && _canAdd(cached)) {
       _addItem(cached);
+      _logScanFrame(watch, 'ram_cache');
       return;
     }
     final rows = await _catalog.search(term);
@@ -462,7 +469,16 @@ class _LiveCartPageState extends State<LiveCartPage> {
     }
     if (!mounted || item == null) return;
     _addItem(item);
+    _logScanFrame(watch, 'lookup');
     _focus.requestFocus();
+  }
+
+  void _logScanFrame(Stopwatch watch, String source) {
+    if (!kDebugMode) return;
+    debugPrint('POS_SCAN source=$source cart_updated_ms=${watch.elapsedMicroseconds / 1000}');
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) debugPrint('POS_SCAN source=$source frame_ms=${watch.elapsedMicroseconds / 1000}');
+    });
   }
 
   void _addItem(LiveItem item) {
