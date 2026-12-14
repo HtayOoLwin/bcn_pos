@@ -11,6 +11,9 @@ class PosHeader extends StatelessWidget {
     required this.onCustomer,
     this.branch = 'Branch 01 / Counter 01',
     this.operatorLabel = '● Local demo   |   Cashier 01',
+    this.username,
+    this.showCloseShift = false,
+    this.showExit = false,
     this.onExit,
     this.onCloseShift,
     this.exitLabel = 'Exit',
@@ -18,6 +21,8 @@ class PosHeader extends StatelessWidget {
   final Customer customer;
   final VoidCallback? onCustomer, onExit, onCloseShift;
   final String branch, operatorLabel, exitLabel;
+  final String? username;
+  final bool showCloseShift, showExit;
   @override
   Widget build(BuildContext context) => Container(
     height: 88,
@@ -27,7 +32,7 @@ class PosHeader extends StatelessWidget {
       children: [
         const Icon(Icons.shopping_cart, color: Colors.white, size: 40),
         const SizedBox(width: 16),
-        Column(
+        Flexible(flex: 2, child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -41,15 +46,18 @@ class PosHeader extends StatelessWidget {
             ),
             Text(
               branch,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: const TextStyle(color: Colors.white),
             ),
           ],
-        ),
-        const Spacer(),
-        Flexible(
-          flex: 3,
+        )),
+        const SizedBox(width: 16),
+        Expanded(
+          flex: 5,
           child: Container(
-            padding: const EdgeInsets.all(9),
+            height: 68,
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
             decoration: BoxDecoration(
               border: Border.all(color: Colors.white54),
               borderRadius: BorderRadius.circular(7),
@@ -59,10 +67,13 @@ class PosHeader extends StatelessWidget {
                 Expanded(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
                         'CUSTOMER · ${customer.code}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           color: Colors.white70,
                           fontSize: 11,
@@ -70,6 +81,7 @@ class PosHeader extends StatelessWidget {
                       ),
                       Text(
                         customer.name,
+                        maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           color: Colors.white,
@@ -78,6 +90,7 @@ class PosHeader extends StatelessWidget {
                       ),
                       Text(
                         '${customer.currency} · ${customer.group} · ${customer.phone.isEmpty ? 'No phone' : customer.phone}',
+                        maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           color: Colors.white70,
@@ -96,13 +109,23 @@ class PosHeader extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 16),
-        Flexible(child: Text(operatorLabel, overflow: TextOverflow.ellipsis,
-          style: const TextStyle(color: Colors.white))),
-        if (onCloseShift != null) ...[
+        Expanded(flex: 2, child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(operatorLabel, maxLines: 1, overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+            if (username != null)
+              Tooltip(message: username!, child: Text(username!, maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Colors.white70, fontSize: 12))),
+          ],
+        )),
+        if (showCloseShift || onCloseShift != null) ...[
           const SizedBox(width: 8),
-          TextButton(onPressed: onCloseShift, style: TextButton.styleFrom(foregroundColor: Colors.white), child: const Text('Close Shift')),
+          TextButton(onPressed: onCloseShift, style: TextButton.styleFrom(foregroundColor: Colors.white, disabledForegroundColor: Colors.white54), child: const Text('Close Shift')),
         ],
-        if (onExit != null) ...[
+        if (showExit || onExit != null) ...[
           const SizedBox(width: 12),
           TextButton(onPressed: onExit, style: TextButton.styleFrom(foregroundColor: Colors.white), child: Text(exitLabel)),
         ],
