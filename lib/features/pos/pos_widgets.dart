@@ -172,6 +172,7 @@ class SearchBarBox extends StatelessWidget {
     required this.button,
     required this.onSearch,
     this.primary = false,
+    this.barcode = false,
   });
   final TextEditingController controller;
   final FocusNode? focus;
@@ -179,6 +180,7 @@ class SearchBarBox extends StatelessWidget {
   final IconData icon;
   final VoidCallback? onSearch;
   final bool primary;
+  final bool barcode;
   @override
   Widget build(BuildContext context) => Container(
     padding: const EdgeInsets.all(6),
@@ -189,7 +191,7 @@ class SearchBarBox extends StatelessWidget {
     ),
     child: Row(
       children: [
-        Icon(icon, color: green),
+        if (barcode) const PremiumBarcodeIcon() else Icon(icon, color: green),
         const SizedBox(width: 8),
         Expanded(
           child: TextField(
@@ -564,4 +566,46 @@ class PaymentSummary extends StatelessWidget {
       ),
     ),
   );
+}
+
+class PremiumBarcodeIcon extends StatelessWidget {
+  const PremiumBarcodeIcon({super.key, this.size = 36});
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => SizedBox.square(
+    dimension: size,
+    child: const CustomPaint(painter: _PremiumBarcodePainter()),
+  );
+}
+
+class _PremiumBarcodePainter extends CustomPainter {
+  const _PremiumBarcodePainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.scale(size.width / 64, size.height / 64);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(const Rect.fromLTWH(0, 0, 64, 64), const Radius.circular(13)),
+      Paint()..color = const Color(0xff08784b),
+    );
+    final frame = Path()
+      ..moveTo(10, 22)..lineTo(10, 12)..quadraticBezierTo(10, 10, 12, 10)..lineTo(22, 10)
+      ..moveTo(42, 10)..lineTo(52, 10)..quadraticBezierTo(54, 10, 54, 12)..lineTo(54, 22)
+      ..moveTo(54, 42)..lineTo(54, 52)..quadraticBezierTo(54, 54, 52, 54)..lineTo(42, 54)
+      ..moveTo(22, 54)..lineTo(12, 54)..quadraticBezierTo(10, 54, 10, 52)..lineTo(10, 42);
+    canvas.drawPath(frame, Paint()..color = Colors.white..style = PaintingStyle.stroke
+      ..strokeWidth = 3..strokeCap = StrokeCap.round);
+    final bars = Paint()..color = Colors.white;
+    for (final bar in const [(17.0, 3.0), (23.0, 2.0), (28.0, 4.0), (35.0, 2.0), (40.0, 3.0), (46.0, 2.0)]) {
+      canvas.drawRect(Rect.fromLTWH(bar.$1, 19, bar.$2, 26), bars);
+    }
+    canvas.drawLine(const Offset(8, 32), const Offset(56, 32),
+      Paint()..color = const Color(0xff8fffc1)..strokeWidth = 2..strokeCap = StrokeCap.round);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _PremiumBarcodePainter oldDelegate) => false;
 }
