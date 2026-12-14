@@ -163,15 +163,29 @@ class LocalCatalog {
     if (!ready || db == null || term.isEmpty) return [];
     // Use the composite primary key on (scope, generation, barcode, code).
     // Two matches are sufficient to detect ambiguity; never choose one blindly.
-    final rows = db.select(
-      'SELECT i.code, i.name, i.uom, i.currency, i.rate FROM catalog_meta m JOIN catalog_barcodes b ON b.scope=m.scope AND b.generation=m.generation JOIN catalog_items i ON i.scope=b.scope AND i.generation=b.generation AND i.code=b.code WHERE m.scope=? AND b.barcode=? LIMIT 2',
-      [_scope, term],
+    final meta = db.select('SELECT generation FROM catalog_meta WHERE scope=?', [_scope]);
+    if (meta.isEmpty) return [];
+    final generation = meta.first['generation'];
+    final matches = db.select(
+      'SELECT code FROM catalog_barcodes WHERE scope=? AND generation=? AND barcode=? LIMIT 2',
+      [_scope, generation, term],
     );
-    return rows.map((row) => <String, Object?>{
-      'item_code': row['code'], 'item_name': row['name'],
-      'uom': row['uom'], 'currency': row['currency'],
-      'price_list_rate': row['rate'], 'barcode': term,
-    }).toList();
+    final result = <Map<String, Object?>>[];
+    for (final match in matches) {
+      final rows = db.select(
+        'SELECT code, name, uom, currency, rate FROM catalog_items WHERE scope=? AND generation=? AND code=? LIMIT 1',
+        [_scope, generation, match['code']],
+      );
+      if (rows.isNotEmpty) {
+        final row = rows.first;
+        result.add({
+          'item_code': row['code'], 'item_name': row['name'],
+          'uom': row['uom'], 'currency': row['currency'],
+          'price_list_rate': row['rate'], 'barcode': term,
+        });
+      }
+    }
+    return result;
   }
 
   List<Map<String, Object?>> lookup(String term, {bool prefix = false, int offset = 0}) {
@@ -229,9 +243,36 @@ List<Map<String, Object?>> _lookupCatalog(Database db, String scope, String term
       });
       results = sorted.skip(offset).take(15).toList();
     } else {
-      results = db.select('SELECT * FROM catalog_items WHERE scope=? AND generation=? AND code_key=? UNION SELECT * FROM catalog_items WHERE scope=? AND generation=? AND name_key=? UNION SELECT i.* FROM catalog_barcodes b JOIN catalog_items i ON i.scope=b.scope AND i.generation=b.generation AND i.code=b.code WHERE b.scope=? AND b.generation=? AND b.barcode=? LIMIT 2',
-            [scope,generation,normalized,scope,generation,normalized,scope,generation,term.trim()],
+      // Separate bounded index probes avoid the compound UNION planner
+      // choosing a full catalog scan, especially for a missing barcode.
+      final byCode = db.select(
+        'SELECT * FROM catalog_items INDEXED BY catalog_code_idx WHERE scope=? AND generation=? AND code_key=? LIMIT 2',
+        [scope, generation, normalized],
+      );
+      final byName = db.select(
+        'SELECT * FROM catalog_items INDEXED BY catalog_name_idx WHERE scope=? AND generation=? AND name_key=? LIMIT 2',
+        [scope, generation, normalized],
+      );
+      final unique = <String, Row>{};
+      for (final row in byCode.followedBy(byName)) {
+        unique[row['code'] as String] = row;
+      }
+      if (unique.length < 2) {
+        final barcodes = db.select(
+          'SELECT code FROM catalog_barcodes WHERE scope=? AND generation=? AND barcode=? LIMIT 2',
+          [scope, generation, term.trim()],
+        );
+        for (final barcode in barcodes) {
+          final rows = db.select(
+            'SELECT * FROM catalog_items WHERE scope=? AND generation=? AND code=? LIMIT 1',
+            [scope, generation, barcode['code']],
           );
+          for (final row in rows) {
+            unique[row['code'] as String] = row;
+          }
+        }
+      }
+      results = unique.values.take(2).toList();
     }
     return results.map((row) => <String,Object?>{
       'item_code': row['code'],
