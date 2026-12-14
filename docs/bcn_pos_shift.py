@@ -203,49 +203,121 @@ elif action in ("summary", "close", "status"):
             for account in tax_totals:
                 closing.append("taxes", {"account_head": account, "amount": tax_totals[account]})
         else:
+            # Normal shifts store opening/counts and closing reconciliation in
+            # company currency. Use historical invoice base amounts, not today's
+            # exchange rate, and never sum raw USD and KHR invoice amounts.
+            company_currency = frappe.db.get_value("Company", profile.company, "default_currency")
+            if company_currency != profile.currency:
+                frappe.throw("Closing requires POS Profile currency to match Company currency")
             balances = {}
             for row in opening.balance_details:
                 balances[row.mode_of_payment] = {
                     "opening_amount": frappe.utils.flt(row.opening_amount),
                     "expected_amount": frappe.utils.flt(row.opening_amount)
                 }
-            for row in data.get("payments"):
-                mode = row.get("mode_of_payment")
-                if mode not in balances:
-                    balances[mode] = {"opening_amount": 0, "expected_amount": 0}
-                balances[mode]["expected_amount"] = balances[mode]["expected_amount"] + frappe.utils.flt(row.get("amount"))
-            # Include currently configured methods even if unused.
             for row in profile.payments:
-                if row.mode_of_payment not in balances:
+                if row.mode_of_payment != clearing_mode and row.mode_of_payment not in balances:
                     balances[row.mode_of_payment] = {"opening_amount": 0, "expected_amount": 0}
             refs = []
+            tax_totals = {}
+            groups = {}
             for row in data.get("invoices"):
                 doctype = row.get("doctype")
                 if doctype not in ("POS Invoice", "Sales Invoice"):
                     frappe.throw("Unsupported invoice type")
-                # Standard payment amounts are invoice-currency amounts. Do not
-                # silently combine invoices with different currencies.
                 invoice = frappe.get_doc(doctype, row.get("name"))
                 invoice.check_permission("read")
-                if invoice.currency != profile.currency or invoice.company != profile.company:
-                    frappe.throw("Mixed invoice currency or company. Reconcile in ERPNext.")
+                if invoice.company != profile.company:
+                    frappe.throw("Invoice company differs: " + invoice.name)
+                if invoice.currency not in ("USD", "KHR") and invoice.currency != company_currency:
+                    frappe.throw("Unsupported invoice currency: " + invoice.name)
+                conversion = frappe.utils.flt(invoice.conversion_rate)
+                if not conversion > 0:
+                    frappe.throw("Invalid invoice conversion rate: " + invoice.name)
+                if doctype == "POS Invoice":
+                    customer = invoice.customer
+                    if customer not in groups:
+                        groups[customer] = {"currency": invoice.currency, "rate": conversion, "payments": {}}
+                    group = groups[customer]
+                    if group["currency"] != invoice.currency or group["rate"] != conversion:
+                        frappe.throw("Standard consolidation cannot mix currency or exchange rates for customer " + customer)
+                # Standard ERPNext change is separate from payment rows. BCN
+                # same-currency checkout already records net payment and zero
+                # standard change, so its custom change is not deducted again.
+                change = frappe.utils.flt(invoice.change_amount)
+                change_index = None
+                if change:
+                    matching_cash = []
+                    matching = []
+                    cash = []
+                    for payment in invoice.payments:
+                        if payment.account == invoice.account_for_change_amount:
+                            matching.append(payment.idx)
+                            if payment.type == "Cash":
+                                matching_cash.append(payment.idx)
+                        if payment.type == "Cash":
+                            cash.append(payment.idx)
+                    candidates = matching_cash or matching or cash
+                    if not candidates:
+                        frappe.throw("Cannot identify change payment row: " + invoice.name)
+                    change_index = candidates[0]
+                for payment in invoice.payments:
+                    mode = payment.mode_of_payment
+                    if mode == clearing_mode and frappe.utils.flt(payment.amount):
+                        frappe.throw("Legacy clearing payment needs its original shift workflow")
+                    if mode == clearing_mode:
+                        continue
+                    if mode not in balances:
+                        balances[mode] = {"opening_amount": 0, "expected_amount": 0}
+                    native_amount = frappe.utils.flt(payment.amount)
+                    base_amount = frappe.utils.flt(payment.base_amount)
+                    if native_amount:
+                        account = frappe.db.get_value("Account", payment.account, ["company", "account_currency"], as_dict=True)
+                        if not account or account.company != profile.company or account.account_currency not in (invoice.currency, company_currency):
+                            frappe.throw("Incompatible payment account: " + invoice.name + " / " + mode)
+                        if frappe.utils.flt(native_amount * conversion, 2) != frappe.utils.flt(base_amount, 2):
+                            frappe.throw("Payment exchange amount mismatch: " + invoice.name)
+                    if payment.idx == change_index:
+                        native_amount = native_amount - change
+                        base_amount = base_amount - frappe.utils.flt(invoice.base_change_amount)
+                    balances[mode]["expected_amount"] = balances[mode]["expected_amount"] + base_amount
+                    if doctype == "POS Invoice":
+                        key = mode + "|" + (payment.account or "")
+                        if key not in group["payments"]:
+                            group["payments"][key] = {"native": 0, "base": 0}
+                        amounts_by_account = group["payments"][key]
+                        amounts_by_account["native"] = amounts_by_account["native"] + frappe.utils.flt(payment.amount)
+                        amounts_by_account["base"] = amounts_by_account["base"] + frappe.utils.flt(payment.base_amount)
                 field = "pos_invoice" if doctype == "POS Invoice" else "sales_invoice"
                 table = "pos_invoices" if doctype == "POS Invoice" else "sales_invoices"
                 closing.append(table, {
-                    field: row.get("name"),
-                    "posting_date": row.get("posting_date"),
-                    "grand_total": row.get("grand_total"),
-                    "customer": row.get("customer"),
-                    "is_return": row.get("is_return"),
-                    "return_against": row.get("return_against")
+                    field: invoice.name,
+                    "posting_date": invoice.posting_date,
+                    "grand_total": frappe.utils.flt(invoice.base_grand_total),
+                    "customer": invoice.customer,
+                    "is_return": invoice.is_return,
+                    "return_against": invoice.return_against
                 })
-                closing.grand_total = closing.grand_total + frappe.utils.flt(row.get("grand_total"))
-                closing.net_total = closing.net_total + frappe.utils.flt(row.get("net_total"))
-                closing.total_quantity = closing.total_quantity + frappe.utils.flt(row.get("total_qty"))
-                closing.total_taxes_and_charges = closing.total_taxes_and_charges + frappe.utils.flt(row.get("total_taxes_and_charges"))
-                refs.append(doctype + ":" + row.get("name"))
-            for row in data.get("taxes"):
-                closing.append("taxes", {"account_head": row.get("account_head"), "amount": row.get("tax_amount")})
+                closing.grand_total = closing.grand_total + frappe.utils.flt(invoice.base_grand_total)
+                closing.net_total = closing.net_total + frappe.utils.flt(invoice.base_net_total)
+                closing.total_quantity = closing.total_quantity + frappe.utils.flt(invoice.total_qty)
+                closing.total_taxes_and_charges = closing.total_taxes_and_charges + frappe.utils.flt(invoice.base_total_taxes_and_charges)
+                for tax in invoice.taxes:
+                    tax_totals[tax.account_head] = frappe.utils.flt(tax_totals.get(tax.account_head)) + frappe.utils.flt(tax.base_tax_amount_after_discount_amount)
+                refs.append(doctype + ":" + invoice.name)
+            for customer in groups:
+                group = groups[customer]
+                for key in group["payments"]:
+                    values = group["payments"][key]
+                    if frappe.utils.flt(values["native"] * group["rate"], 2) != frappe.utils.flt(values["base"], 2):
+                        frappe.throw("Consolidated payment rounding mismatch for " + customer + ". Accountant review required.")
+            for account in tax_totals:
+                closing.append("taxes", {"account_head": account, "amount": tax_totals[account]})
+            for mode in balances:
+                balances[mode]["expected_amount"] = frappe.utils.flt(balances[mode]["expected_amount"], 2)
+            closing.grand_total = frappe.utils.flt(closing.grand_total, 2)
+            closing.net_total = frappe.utils.flt(closing.net_total, 2)
+            closing.total_taxes_and_charges = frappe.utils.flt(closing.total_taxes_and_charges, 2)
         rows = []
         for mode in sorted(balances.keys()):
             row = balances[mode]
