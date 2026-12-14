@@ -1042,26 +1042,66 @@ class _LiveCartPageState extends State<LiveCartPage> {
                 Expanded(child: Text(_syncLabel, style: const TextStyle(color: muted, fontSize: 12))),
                 TextButton(onPressed: _syncing ? null : () => _syncCatalog(force: true), child: const Text('Sync items')),
               ]),
-              if (_suggestions.isNotEmpty)
-                SizedBox(height: 120, child: ListView.builder(
-                  itemCount: _suggestions.length,
-                  itemBuilder: (context, index) {
-                    final item = _suggestions[index];
-                    return ListTile(dense: true, title: Text(item.name), subtitle: Text(item.code),
-                      trailing: Text(_money(item.rate, item.currency)),
-                      onTap: _busy || !_canAdd(item) ? null : () {
-                        _query.clear();
-                        _addItem(item);
-                        _restoreScanFocus();
-                      });
-                  },
-                )),
               const SizedBox(height: 10),
-              Expanded(child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                Expanded(flex: 7, child: _cartTable()),
-                const SizedBox(width: 15),
-                Expanded(flex: 3, child: _summary()),
-              ])),
+              Expanded(child: LayoutBuilder(
+                builder: (context, area) {
+                  final dropdownWidth = ((area.maxWidth - 15) * 0.7)
+                      .clamp(0.0, area.maxWidth).toDouble();
+                  final dropdownHeight = (_suggestions.length * 60.0)
+                      .clamp(0.0, area.maxHeight < 300 ? area.maxHeight : 300.0)
+                      .toDouble();
+                  return Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                        Expanded(flex: 7, child: _cartTable()),
+                        const SizedBox(width: 15),
+                        Expanded(flex: 3, child: _summary()),
+                      ]),
+                      // Float over the cart only. Suggestions never consume
+                      // layout height or resize the cart/payment panels.
+                      if (!_busy && _suggestions.isNotEmpty && dropdownHeight > 0 && dropdownWidth > 0)
+                        Positioned(
+                          top: 0,
+                          left: 0,
+                          width: dropdownWidth,
+                          height: dropdownHeight,
+                          child: Material(
+                            color: Colors.white,
+                            elevation: 8,
+                            clipBehavior: Clip.antiAlias,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(8),
+                              side: const BorderSide(color: line),
+                            ),
+                            child: ListView.separated(
+                              padding: EdgeInsets.zero,
+                              itemCount: _suggestions.length,
+                              separatorBuilder: (_, _) => const Divider(height: 1),
+                              itemBuilder: (context, index) {
+                                final item = _suggestions[index];
+                                return SizedBox(
+                                  height: 59,
+                                  child: ListTile(
+                                    dense: true,
+                                    title: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                                    subtitle: Text(item.code, maxLines: 1, overflow: TextOverflow.ellipsis),
+                                    trailing: Text(_money(item.rate, item.currency)),
+                                    onTap: _busy || !_canAdd(item) ? null : () {
+                                      _query.clear();
+                                      _addItem(item);
+                                      _restoreScanFocus();
+                                    },
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                        ),
+                    ],
+                  );
+                },
+              )),
               const SizedBox(height: 8),
               Row(children: [
                 for (final action in actions)
