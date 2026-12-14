@@ -789,7 +789,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
           message = 'Invoice requires ERPNext review.';
           continue;
         }
-        receipt = await _paymentService.resume(pending);
+        receipt = await _paymentService.resume(pending, allowRetry: status['status'] == 'Missing');
       } catch (error) {
         message = LivePaymentService.describe(error);
         continue;
