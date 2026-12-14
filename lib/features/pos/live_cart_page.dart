@@ -18,6 +18,7 @@ import 'pos_dialogs.dart';
 import 'shift_dialog.dart';
 import 'live_payment_dialog.dart';
 import 'live_payment_service.dart';
+import 'live_payment_status_dialog.dart';
 import 'live_hold_service.dart';
 import 'live_recall_dialog.dart';
 import 'package:uuid/uuid.dart';
@@ -694,7 +695,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
         _customer.code.trim().isNotEmpty && widget.setup.openingEntry != null &&
         widget.setup.payments.isNotEmpty));
 
-  Future<void> _finishPayment(Map<String, dynamic> receipt, {required bool clearCart}) async {
+  Future<void> _finishPayment(Map<String, dynamic> receipt, {required bool clearCart, required Map<String, dynamic> payload}) async {
     if (!mounted) return;
     setState(() {
       _lastReceipt = receipt;
@@ -719,18 +720,40 @@ class _LiveCartPageState extends State<LiveCartPage> {
     }
     if (clearCart) _recalledId = null;
     if (!mounted) return;
-    final name = receipt['name'];
-    _showSearchError('Payment submitted: $name');
-    try {
-      final printed = await _paymentService.printReceipt(receipt);
-      if (mounted && !printed) {
-        _showSearchError('Invoice $name submitted. Printing cancelled or unsuccessful. Use F10 to reprint.');
+    final currency = receipt['currency']?.toString() ?? widget.setup.currency;
+    final payable = Decimal.tryParse(payload['expected_total']?.toString() ?? '') ??
+        Decimal.tryParse(receipt['grand_total']?.toString() ?? '');
+    final rate = Decimal.tryParse(payload['expected_rate']?.toString() ?? '');
+    final exchange = rate != null && rate > Decimal.zero ? LiveExchange(rate) : null;
+    final other = currency == 'USD' ? 'KHR' : currency == 'KHR' ? 'USD' : null;
+    final secondary = other == null || payable == null ? null :
+        exchange?.convert(payable, currency, other);
+    final change = Decimal.tryParse(payload['change_amount']?.toString() ?? '');
+    await showPaymentNotice(context, notice: PaymentNotice.success,
+      invoice: receipt['name']?.toString(),
+      amount: payable == null ? null : _noticeMoney(payable, currency),
+      secondaryAmount: secondary == null || other == null ? null : _noticeMoney(secondary, other),
+      change: change == null ? null : _noticeMoney(change, payload['change_currency']?.toString() ?? currency),
+    );
+    if (!mounted) return;
+    await _printWithRetry(receipt);
+  }
+
+  String _noticeMoney(Decimal value, String currency) => NumberFormat.currency(
+    locale: 'en_US', name: currency, symbol: _symbol(currency), decimalDigits: 2,
+  ).format(double.parse(value.toString()));
+
+  Future<void> _printWithRetry(Map<String, dynamic> receipt) async {
+    while (mounted) {
+      try {
+        if (await _paymentService.printReceipt(receipt)) return;
+      } catch (error) {
+        debugPrint('POS receipt print: $error');
       }
-    } catch (error) {
-      if (mounted) {
-        _showSearchError('Invoice $name submitted. Print failed. Use F10 to reprint.');
-      }
-      debugPrint('POS receipt print: $error');
+      if (!mounted) return;
+      final retry = await showPaymentNotice(context, notice: PaymentNotice.printFailed,
+        invoice: receipt['name']?.toString(), action: 'Reprint');
+      if (!retry) return;
     }
   }
 
@@ -739,14 +762,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
     if (_busy || receipt == null) return;
     setState(() => _busy = true);
     try {
-      if (!await _paymentService.printReceipt(receipt) && mounted) {
-        _showSearchError('Printing cancelled or unsuccessful.');
-      }
-    } catch (error) {
-      if (mounted) {
-        _showSearchError('Print failed. Reprint the invoice in ERPNext.');
-      }
-      debugPrint('POS receipt reprint: $error');
+      await _printWithRetry(receipt);
     } finally {
       if (mounted) {
         setState(() => _busy = false);
@@ -755,100 +771,147 @@ class _LiveCartPageState extends State<LiveCartPage> {
     }
   }
 
+  Future<void> _resolvePending(Map<String, dynamic> pending) async {
+    var message = 'Awaiting confirmation';
+    while (mounted) {
+      final check = await showPaymentNotice(context, notice: PaymentNotice.pending,
+        message: message, action: 'Check Status');
+      if (!check || !mounted) return;
+      Map<String, dynamic> receipt;
+      try {
+        final status = await _paymentService.checkStatus(pending);
+        if (!mounted) return;
+        if (status['status'] == 'Missing') {
+          final retry = await showPaymentNotice(context, notice: PaymentNotice.pending,
+            message: 'Invoice not found. Retry the same request?', action: 'Retry');
+          if (!retry || !mounted) return;
+        } else if (status['status'] != 'Submitted') {
+          message = 'Invoice requires ERPNext review.';
+          continue;
+        }
+        receipt = await _paymentService.resume(pending);
+      } catch (error) {
+        message = LivePaymentService.describe(error);
+        continue;
+      }
+      if (!mounted) return;
+      final sameCart = _pendingCartId == pending['request_id'];
+      await _finishPayment(receipt, clearCart: sameCart, payload: pending);
+      return;
+    }
+  }
+
   Future<void> _openPayment() async {
     if (!_canPay) return;
     setState(() => _busy = true);
+    Map<String, dynamic>? previousTender;
     try {
-      final pending = await _paymentService.pending();
-      if (!mounted) return;
-      if (pending != null) {
-        final retry = await showDialog<bool>(
-          context: context,
-          barrierDismissible: false,
-          builder: (ctx) => AlertDialog(
-            title: const Text('Resolve previous payment'),
-            content: const Text('A previous payment may have been submitted. Check ERPNext and, only if missing, retry the exact same request. No new sale will be created if it already exists.'),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Check / retry')),
-            ],
-          ),
-        );
-        if (retry != true || !mounted) return;
-        final receipt = await _paymentService.resume(pending);
-        final sameCart = _pendingCartId == pending['request_id'];
-        await _finishPayment(receipt, clearCart: sameCart);
-        if (mounted && !sameCart && _cart.isNotEmpty) {
-          _showSearchError('Previous payment resolved. Current cart was not changed.');
+      while (mounted) {
+        var confirmed = false;
+        try {
+          final pending = await _paymentService.pending();
+          if (!mounted) return;
+          if (pending != null) {
+            await _resolvePending(pending);
+            return;
+          }
+          final preview = _preview;
+          if (preview == null || _cart.isEmpty || _previewLoading) return;
+          final requestId = _recalledId ?? const Uuid().v4();
+          final items = jsonEncode(_cart.map((row) => {
+            'item_code': row.item.code,
+            'uom': row.item.uom,
+            'qty': row.qty,
+          }).toList());
+          final basePayload = <String, dynamic>{
+            'request_id': requestId,
+            'pos_profile': widget.setup.profile,
+            'opening_entry': widget.setup.openingEntry,
+            'customer': _customer.code,
+            'items': items,
+          };
+          final response = await widget.session.client.post<Map<String, dynamic>>(
+            'api/method/bcn_pos_complete_payment',
+            data: {...basePayload, 'action': 'quote'},
+            options: Options(contentType: Headers.jsonContentType),
+          );
+          if (!mounted) return;
+          final quote = response.data?['message'];
+          if (quote is! Map || quote['status'] != 'Ready' || quote['request_id'] != requestId) {
+            throw const FormatException('Invalid payment quote. Check the updated server script.');
+          }
+          final currency = quote['currency'].toString();
+          final total = Decimal.parse(quote['payable'].toString());
+          final rate = Decimal.parse(quote['usd_to_khr'].toString());
+          final modes = quote['modes'];
+          final modeDetails = quote['mode_details'];
+          if (!LiveExchange.supports(currency) || total <= Decimal.zero ||
+              rate <= Decimal.zero || modes is! List || modes.isEmpty || modeDetails is! Map) {
+            throw const FormatException('Invalid currency or tender setup.');
+          }
+          final quoteExchange = LiveExchange(rate);
+          final tender = await showDialog<Map<String, dynamic>>(
+            context: context,
+            builder: (_) => LivePaymentDialog(
+              customer: _customer.code,
+              currency: currency,
+              customerCurrency: currency,
+              total: total,
+              modes: modes.map((mode) => mode.toString()).toList(),
+              modeDetails: Map<String, dynamic>.from(modeDetails),
+              exchange: quoteExchange,
+              previousTender: previousTender,
+            ),
+          );
+          if (!mounted || tender == null) return;
+          previousTender = tender;
+          final payload = <String, dynamic>{
+            ...basePayload,
+            'expected_total': total.toString(),
+            'expected_currency': currency,
+            'expected_rate': rate.toString(),
+            'tenders': jsonEncode(tender['tenders']),
+            'change_currency': tender['change_currency'],
+            'change_amount': tender['change_amount'],
+            'remark': tender['remark'],
+          };
+          _pendingCartId = requestId;
+          final receipt = await _paymentService.submit(payload);
+          confirmed = true;
+          await _finishPayment(receipt, clearCart: true, payload: payload);
+          return;
+        } catch (error) {
+          debugPrint('POS complete payment: $error');
+          if (!mounted) return;
+          if (confirmed) {
+            _showSearchError('Invoice submitted. Use F10 to reprint.');
+            return;
+          }
+          await _refreshPendingPayment();
+          if (!mounted) return;
+          if (_hasPendingPayment) {
+            Map<String, dynamic>? pending;
+            try {
+              pending = await _paymentService.pending();
+            } catch (_) {
+              // Storage cannot be verified. Do not allow a new payment.
+            }
+            if (!mounted) return;
+            if (pending != null) {
+              await _resolvePending(pending);
+            } else {
+              await showPaymentNotice(context, notice: PaymentNotice.pending,
+                message: 'Payment status unavailable. Check ERPNext.');
+            }
+            return;
+          }
+          final retry = await showPaymentNotice(context, notice: PaymentNotice.failed,
+            message: LivePaymentService.describe(error), action: 'Retry');
+          if (!retry || !mounted) return;
+          // Start with a fresh server quote and explicit tender confirmation.
+          // A pending or unverifiable submission never reaches this branch.
         }
-        return;
       }
-      final preview = _preview;
-      if (preview == null || _cart.isEmpty || _previewLoading) return;
-      final requestId = _recalledId ?? const Uuid().v4();
-      final items = jsonEncode(_cart.map((row) => {
-        'item_code': row.item.code,
-        'uom': row.item.uom,
-        'qty': row.qty,
-      }).toList());
-      final basePayload = <String, dynamic>{
-        'request_id': requestId,
-        'pos_profile': widget.setup.profile,
-        'opening_entry': widget.setup.openingEntry,
-        'customer': _customer.code,
-        'items': items,
-      };
-      final response = await widget.session.client.post<Map<String, dynamic>>(
-        'api/method/bcn_pos_complete_payment',
-        data: {...basePayload, 'action': 'quote'},
-        options: Options(contentType: Headers.jsonContentType),
-      );
-      if (!mounted) return;
-      final quote = response.data?['message'];
-      if (quote is! Map || quote['status'] != 'Ready' || quote['request_id'] != requestId) {
-        throw const FormatException('Invalid payment quote. Check the updated server script.');
-      }
-      final currency = quote['currency'].toString();
-      final total = Decimal.parse(quote['payable'].toString());
-      final rate = Decimal.parse(quote['usd_to_khr'].toString());
-      final modes = quote['modes'];
-      final modeDetails = quote['mode_details'];
-      if (!LiveExchange.supports(currency) || total <= Decimal.zero ||
-          rate <= Decimal.zero || modes is! List || modes.isEmpty || modeDetails is! Map) {
-        throw const FormatException('Invalid currency or tender setup.');
-      }
-      final quoteExchange = LiveExchange(rate);
-      final tender = await showDialog<Map<String, dynamic>>(
-        context: context,
-        builder: (_) => LivePaymentDialog(
-          customer: _customer.code,
-          currency: currency,
-          customerCurrency: currency,
-          total: total,
-          modes: modes.map((mode) => mode.toString()).toList(),
-          modeDetails: Map<String, dynamic>.from(modeDetails),
-          exchange: quoteExchange,
-        ),
-      );
-      if (!mounted || tender == null) return;
-      final payload = <String, dynamic>{
-        ...basePayload,
-        'expected_total': total.toString(),
-        'expected_currency': currency,
-        'expected_rate': rate.toString(),
-        'tenders': jsonEncode(tender['tenders']),
-        'change_currency': tender['change_currency'],
-        'change_amount': tender['change_amount'],
-        'remark': tender['remark'],
-      };
-      _pendingCartId = requestId;
-      final receipt = await _paymentService.submit(payload);
-      await _finishPayment(receipt, clearCart: true);
-    } catch (error) {
-      if (mounted) {
-        _showSearchError(LivePaymentService.describe(error));
-      }
-      debugPrint('POS complete payment: $error');
     } finally {
       if (mounted) {
         await _refreshPendingPayment();
