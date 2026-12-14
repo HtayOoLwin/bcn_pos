@@ -28,12 +28,12 @@ class PosHeader extends StatelessWidget {
   Widget build(BuildContext context) => Container(
     height: 88,
     color: red,
-    padding: const EdgeInsets.fromLTRB(22, 0, 8, 0),
+    padding: const EdgeInsets.fromLTRB(22, 0, 6, 0),
     child: Row(
       children: [
         const BcnLogo(size: 72),
         const SizedBox(width: 10),
-        Flexible(flex: 2, child: Column(
+        Expanded(flex: 2, child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
