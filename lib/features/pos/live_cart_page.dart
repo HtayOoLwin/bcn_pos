@@ -577,8 +577,12 @@ class _LiveCartPageState extends State<LiveCartPage> {
         ),
       );
       if (!mounted || remark == null) return;
-      final sale = HeldSale(id: id, created: DateTime.now().toIso8601String(),
-        customer: customer, lines: lines, total: total.toString(), remark: remark);
+      final now = DateTime.now();
+      final number = previous != null && previous.number.isNotEmpty
+          ? previous.number : await _holdService.nextNumber(now, _held);
+      if (!mounted) return;
+      final sale = HeldSale(id: id, created: now.toIso8601String(),
+        customer: customer, lines: lines, total: total.toString(), remark: remark, number: number);
       final next = [sale, ..._held.where((s) => s.id != id)];
       await _holdService.save(next);
       saved = true;
@@ -594,7 +598,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
       });
       _schedulePreview();
       await showPaymentNotice(context, notice: PaymentNotice.holdSuccess,
-        invoice: 'HOLD-${id.substring(0, id.length < 8 ? id.length : 8).toUpperCase()}',
+        invoice: sale.displayNumber,
         amount: amount, secondaryAmount: otherAmount,
         message: remark.isEmpty ? null : remark);
     } catch (error) {

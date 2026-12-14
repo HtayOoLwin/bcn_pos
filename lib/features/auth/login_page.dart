@@ -233,92 +233,96 @@ class _LoginPageState extends State<LoginPage> {
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       Text('Welcome, ${_selectionSession!.fullName}',
-        style: TextStyle(fontSize: compact ? 28 : 32, fontWeight: FontWeight.w700)),
-      const SizedBox(height: 8),
-      const Text('Select your POS profile to continue.', style: TextStyle(color: muted)),
-      if (_activeProfile != null)
-        Padding(
-          padding: const EdgeInsets.only(top: 8),
-          child: const Text('Close the active shift in ERPNext before switching profiles.', style: TextStyle(color: muted, fontSize: 12)),
+        style: TextStyle(fontSize: compact ? 23 : 26, fontWeight: FontWeight.w700)),
+      Row(children: [
+        const Expanded(child: Text('Select POS Profile', style: TextStyle(color: muted))),
+        TextButton.icon(
+          onPressed: _busy ? null : _refreshProfiles,
+          icon: const Icon(Icons.refresh, size: 17),
+          label: const Text('Refresh'),
         ),
-      const SizedBox(height: 20),
+      ]),
+      const SizedBox(height: 4),
       ConstrainedBox(
-        constraints: const BoxConstraints(maxHeight: 300),
+        constraints: const BoxConstraints(maxHeight: 280),
         child: ListView(
           shrinkWrap: true,
           children: [
             for (final item in _options)
               Padding(
-                padding: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.only(bottom: 6),
                 child: Material(
-                  color: _selectedProfile == item.name ? const Color(0xfffff3f4) : Colors.white,
+                  color: _selectedProfile == item.name ? const Color(0xfffff3f4)
+                    : _canSelect(item.name) ? Colors.white : const Color(0xfff8f9fa),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(8),
                     side: BorderSide(color: _selectedProfile == item.name ? red : line),
                   ),
-                  child: ListTile(
-                    enabled: !_busy && _canSelect(item.name),
-                    leading: Icon(_canSelect(item.name) ? Icons.point_of_sale : Icons.lock_outline),
-                    title: Text(item.name),
-                    subtitle: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(item.company),
-                        Text(item.warehouse),
-                        if (item.occupied) ...[
-                          const Text('Occupied', style: TextStyle(color: Colors.deepOrange, fontWeight: FontWeight.bold, fontSize: 12)),
-                          const Text('Another cashier has an open shift', style: TextStyle(color: muted, fontSize: 12)),
-                        ] else if (item.name == _activeProfile) ...[
-                          const Text('My Active Shift', style: TextStyle(color: green, fontWeight: FontWeight.bold, fontSize: 12)),
-                          Text(_activeOpeningEntry ?? '', style: const TextStyle(color: muted, fontSize: 12)),
-                        ] else if (!_canSelect(item.name))
-                          Text('Close $_activeProfile shift to switch', style: const TextStyle(color: muted, fontSize: 12))
-                        else ...[
-                          const Text('Available', style: TextStyle(color: green, fontWeight: FontWeight.bold, fontSize: 12)),
-                          if (item.isDefault)
-                            const Text('Default POS Profile', style: TextStyle(color: muted, fontSize: 12)),
-                        ],
-                      ],
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: _busy || !_canSelect(item.name) ? null
+                      : () => setState(() => _selectedProfile = item.name),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      child: Row(children: [
+                        Icon(_canSelect(item.name) ? Icons.point_of_sale : Icons.lock_outline,
+                          color: _canSelect(item.name) ? red : muted, size: 23),
+                        const SizedBox(width: 10),
+                        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Text(item.name, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600,
+                            color: _canSelect(item.name) ? null : muted)),
+                          Text(item.company, maxLines: 1, overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(color: muted, fontSize: 12)),
+                          Text(item.warehouse, maxLines: 1, overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(color: muted, fontSize: 12)),
+                        ])),
+                        const SizedBox(width: 8),
+                        Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                          if (_canSelect(item.name))
+                            Icon(_selectedProfile == item.name ? Icons.check_circle : Icons.radio_button_unchecked,
+                              size: 18, color: _selectedProfile == item.name ? red : muted),
+                          Text(item.occupied ? 'Occupied' : item.name == _activeProfile ? 'My Active Shift'
+                            : !_canSelect(item.name) ? 'Locked' : item.isDefault ? 'Default' : 'Available',
+                            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600,
+                              color: item.occupied ? Colors.deepOrange : _canSelect(item.name) ? green : muted)),
+                        ]),
+                      ]),
                     ),
-                    trailing: Icon(
-                      !_canSelect(item.name) ? Icons.lock_outline : (_selectedProfile == item.name ? Icons.check_circle : Icons.radio_button_unchecked),
-                      color: _selectedProfile == item.name ? red : muted,
-                    ),
-                    onTap: _busy || !_canSelect(item.name) ? null : () => setState(() => _selectedProfile = item.name),
                   ),
                 ),
               ),
           ],
         ),
       ),
-      TextButton.icon(
-        onPressed: _busy ? null : _refreshProfiles,
-        icon: const Icon(Icons.refresh),
-        label: const Text('Refresh Profile Status'),
-      ),
-      if (_selectedProfile == null)
-        const Text('No available POS profile. Refresh after the active shift is closed.', style: TextStyle(color: muted)),
-      if (_error != null)
-        Padding(padding: const EdgeInsets.only(top: 8), child: Text(_error!, style: const TextStyle(color: red))),
-      const SizedBox(height: 16),
-      SizedBox(
-        height: 44,
-        child: FilledButton(
-          style: FilledButton.styleFrom(backgroundColor: red),
-          onPressed: _busy || _selectedProfile == null || !_canSelect(_selectedProfile!) ? null : _continueProfile,
-          child: _busy
-              ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
-              : Text(_selectedProfile == null ? 'Continue' : 'Continue to $_selectedProfile  →'),
+      if (_activeProfile != null && (_activeOpeningEntry ?? '').isNotEmpty)
+        Container(
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(color: const Color(0xffedf8f1), borderRadius: BorderRadius.circular(6)),
+          child: Row(children: [
+            const Icon(Icons.check_circle_outline, color: green, size: 16),
+            const SizedBox(width: 6),
+            Expanded(child: Text(_activeOpeningEntry!, style: const TextStyle(color: green, fontSize: 12))),
+          ]),
         ),
-      ),
-      TextButton(
-        onPressed: _busy ? null : _backToSignIn,
-        child: const Text('← Back to Sign In'),
-      ),
+      if (_selectedProfile == null)
+        const Padding(padding: EdgeInsets.only(top: 6),
+          child: Text('No available POS profile.', style: TextStyle(color: muted))),
+      if (_error != null)
+        Padding(padding: const EdgeInsets.only(top: 6), child: Text(_error!, style: const TextStyle(color: red))),
+      const SizedBox(height: 10),
+      SizedBox(height: 40, child: FilledButton(
+        style: FilledButton.styleFrom(backgroundColor: red),
+        onPressed: _busy || _selectedProfile == null || !_canSelect(_selectedProfile!) ? null : _continueProfile,
+        child: _busy
+          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+          : Text(_selectedProfile == null ? 'Continue' : 'Continue to $_selectedProfile  →'),
+      )),
+      TextButton(onPressed: _busy ? null : _backToSignIn,
+        child: const Text('← Back to Sign In')),
       const Divider(height: 1),
-      const SizedBox(height: 12),
-      const Text('BCN POS v1.0.0 · Powered by BCN',
-        textAlign: TextAlign.center, style: TextStyle(color: muted, fontSize: 12)),
+      const SizedBox(height: 6),
+      const Text('BCN POS v1.0.0', textAlign: TextAlign.center,
+        style: TextStyle(color: muted, fontSize: 12)),
     ],
   );
 

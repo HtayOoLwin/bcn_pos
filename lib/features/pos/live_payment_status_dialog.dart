@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../core/theme.dart';
 
-enum PaymentNotice { success, failed, pending, printFailed, holdSuccess, holdFailed }
+enum PaymentNotice { success, failed, pending, printFailed, holdSuccess, holdFailed, holdCancelled }
 
 Future<bool> showPaymentNotice(
   BuildContext context, {
@@ -41,10 +41,10 @@ class _PaymentNoticeDialogState extends State<_PaymentNoticeDialog> {
   Timer? _timer;
   bool _closing = false;
   bool get _success => widget.notice == PaymentNotice.success ||
-      widget.notice == PaymentNotice.holdSuccess;
+      widget.notice == PaymentNotice.holdSuccess || widget.notice == PaymentNotice.holdCancelled;
   bool get _printFailed => widget.notice == PaymentNotice.printFailed;
   Color get _accent => switch (widget.notice) {
-    PaymentNotice.success || PaymentNotice.holdSuccess => green,
+    PaymentNotice.success || PaymentNotice.holdSuccess || PaymentNotice.holdCancelled => green,
     PaymentNotice.failed || PaymentNotice.holdFailed => red,
     _ => const Color(0xffd97706),
   };
@@ -79,6 +79,7 @@ class _PaymentNoticeDialogState extends State<_PaymentNoticeDialog> {
       PaymentNotice.printFailed => ('Printing Failed', Icons.print_outlined),
       PaymentNotice.holdSuccess => ('Hold Successful', Icons.check_circle),
       PaymentNotice.holdFailed => ('Hold Failed', Icons.cancel),
+      PaymentNotice.holdCancelled => ('Hold Sale Cancelled', Icons.check_circle),
     };
     final action = _success ? 'Done' : widget.action;
     return CallbackShortcuts(

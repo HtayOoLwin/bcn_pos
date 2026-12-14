@@ -4,6 +4,7 @@ import 'package:intl/intl.dart';
 import '../../core/theme.dart';
 import 'live_hold_service.dart';
 import 'live_exchange.dart';
+import 'live_payment_status_dialog.dart';
 
 class LiveRecallDialog extends StatefulWidget {
   const LiveRecallDialog({super.key, required this.sales, required this.currency,
@@ -25,7 +26,7 @@ class _LiveRecallDialogState extends State<LiveRecallDialog> {
   bool _deleting = false;
   String? _error;
 
-  String _holdNo(HeldSale sale) => 'HOLD-${sale.id.substring(0, sale.id.length < 8 ? sale.id.length : 8).toUpperCase()}';
+  String _holdNo(HeldSale sale) => sale.displayNumber;
 
   List<HeldSale> get _filtered {
     final term = _search.text.trim().toLowerCase();
@@ -76,16 +77,35 @@ class _LiveRecallDialogState extends State<LiveRecallDialog> {
 
   Future<void> _delete(HeldSale sale) async {
     if (_deleting) return;
-    final confirmed = await showDialog<bool>(context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Cancel hold sale?'),
-        content: Text('${_holdNo(sale)} · ${sale.customer.name}\nThis removes the saved cart from this device. Submitted invoices are not deleted.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true),
-            style: FilledButton.styleFrom(backgroundColor: red),
-            child: const Text('Cancel Hold Sale')),
-        ],
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.white,
+        insetPadding: const EdgeInsets.all(16),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        child: SizedBox(width: 320, child: SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Container(width: 48, height: 48,
+              decoration: const BoxDecoration(color: Color(0xffffeeee), shape: BoxShape.circle),
+              child: const Icon(Icons.delete_outline, color: red, size: 27)),
+            const SizedBox(height: 8),
+            const Text('Cancel Hold Sale?', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 6),
+            Text(_holdNo(sale), style: const TextStyle(fontWeight: FontWeight.w600)),
+            Text(sale.customer.name, textAlign: TextAlign.center, style: const TextStyle(color: muted, fontSize: 12)),
+            const Divider(height: 16),
+            Row(children: [
+              Expanded(child: OutlinedButton(onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Back'))),
+              const SizedBox(width: 8),
+              Expanded(child: FilledButton(onPressed: () => Navigator.pop(ctx, true),
+                style: FilledButton.styleFrom(backgroundColor: red, foregroundColor: Colors.white),
+                child: const Text('Confirm'))),
+            ]),
+          ]),
+        )),
       ),
     );
     if (!mounted || confirmed != true) return;
@@ -97,6 +117,8 @@ class _LiveRecallDialogState extends State<LiveRecallDialog> {
         _sales.removeWhere((s) => s.id == sale.id);
         _selectedId = null;
       });
+      await showPaymentNotice(context, notice: PaymentNotice.holdCancelled,
+        invoice: sale.displayNumber);
     } catch (_) {
       if (mounted) setState(() => _error = 'Could not cancel hold sale. Saved cart retained.');
     } finally {
