@@ -66,7 +66,7 @@ class AuthService {
         }
         throw FormatException(
           status == 401
-              ? 'Login rejected: HTTP 401$detail. Check username and password.'
+              ? 'Check username and password.'
               : 'Login denied: HTTP 403$detail. Check account access or server security policy.',
         );
       }
