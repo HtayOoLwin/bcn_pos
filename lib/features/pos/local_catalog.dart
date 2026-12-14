@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'package:path_provider/path_provider.dart';
 import 'package:sqlite3/sqlite3.dart';
 import '../auth/auth_session.dart';
@@ -10,6 +11,7 @@ class LocalCatalog {
   final AuthSession session;
   final PosBootstrap setup;
   Database? _db;
+  String? _dbPath;
   bool _closed = false;
   bool _syncing = false;
   bool _ready = false;
@@ -26,7 +28,9 @@ class LocalCatalog {
     final folder = Directory('${directory.path}/catalog');
     await folder.create(recursive: true);
     if (_closed) return;
-    final db = sqlite3.open('${folder.path}/catalog_v1.sqlite');
+    final dbPath = '${folder.path}/catalog_v1.sqlite';
+    final db = sqlite3.open(dbPath);
+    _dbPath = dbPath;
     _db = db;
     db.execute('PRAGMA journal_mode=WAL');
     db.execute('CREATE TABLE IF NOT EXISTS catalog_meta (scope TEXT PRIMARY KEY, generation TEXT NOT NULL, completed_at INTEGER NOT NULL)');
@@ -138,32 +142,16 @@ class LocalCatalog {
 
   List<Map<String, Object?>> lookup(String term, {bool prefix = false, int offset = 0}) {
     final db = _db;
-    if (!ready || db == null || term.trim().isEmpty) return [];
-    final meta = db.select('SELECT generation FROM catalog_meta WHERE scope=?', [_scope]);
-    if (meta.isEmpty) return [];
-    final generation = meta.first['generation'];
-    final normalized = key(term);
-    final upper = '$normalized\u{10ffff}';
-    final results = prefix
-        ? db.select(
-            'SELECT * FROM (SELECT * FROM catalog_items WHERE scope=? AND generation=? AND name_key>=? AND name_key<? UNION SELECT * FROM catalog_items WHERE scope=? AND generation=? AND code_key>=? AND code_key<?) ORDER BY name_key LIMIT 15 OFFSET ?',
-            [_scope,generation,normalized,upper,_scope,generation,normalized,upper,offset],
-          )
-        : db.select(
-            'SELECT * FROM catalog_items WHERE scope=? AND generation=? AND code_key=? UNION SELECT * FROM catalog_items WHERE scope=? AND generation=? AND name_key=? UNION SELECT i.* FROM catalog_barcodes b JOIN catalog_items i ON i.scope=b.scope AND i.generation=b.generation AND i.code=b.code WHERE b.scope=? AND b.generation=? AND b.barcode=? LIMIT 2',
-            [_scope,generation,normalized,_scope,generation,normalized,_scope,generation,term.trim()],
-          );
-    return results.map((row) => <String,Object?>{
-      'item_code': row['code'],
-      'item_name': row['name'],
-      'uom': row['uom'],
-      'currency': row['currency'],
-      'price_list_rate': row['rate'],
-      if (!prefix && db.select(
-        'SELECT 1 FROM catalog_barcodes WHERE scope=? AND generation=? AND barcode=? AND code=?',
-        [_scope,generation,term.trim(),row['code']],
-      ).isNotEmpty) 'barcode': term.trim(),
-    }).toList();
+    if (!ready || db == null) return [];
+    return _lookupCatalog(db, _scope, term, prefix: prefix, offset: offset);
+  }
+
+  Future<List<Map<String, Object?>>> suggestionsAsync(String term) async {
+    final path = _dbPath;
+    if (!ready || path == null || term.trim().isEmpty) return [];
+    // Capture only transferable values, not the open SQLite connection.
+    final scope = _scope;
+    return _backgroundSuggestions(path, scope, term);
   }
 
   void close() {
@@ -172,3 +160,74 @@ class LocalCatalog {
     _db = null;
   }
 }
+
+List<Map<String, Object?>> _lookupCatalog(Database db, String scope, String term, {bool prefix = false, int offset = 0}) {
+    if (term.trim().isEmpty) return [];
+    final meta = db.select('SELECT generation FROM catalog_meta WHERE scope=?', [scope]);
+    if (meta.isEmpty) return [];
+    final generation = meta.first['generation'];
+    final normalized = LocalCatalog.key(term);
+    final upper = '$normalized\u{10ffff}';
+    // Bound each indexed range before combining. Broad prefixes must not
+    // sort or deduplicate hundreds of thousands of matching products.
+    final List<Row> results;
+    if (prefix) {
+      final limit = 15 + offset;
+      final byName = db.select(
+        'SELECT * FROM catalog_items WHERE scope=? AND generation=? AND name_key>=? AND name_key<? ORDER BY name_key LIMIT ?',
+        [scope,generation,normalized,upper,limit],
+      );
+      final byCode = db.select(
+        'SELECT * FROM catalog_items WHERE scope=? AND generation=? AND code_key>=? AND code_key<? ORDER BY code_key LIMIT ?',
+        [scope,generation,normalized,upper,limit],
+      );
+      final unique = <String, Row>{};
+      for (final row in byName.followedBy(byCode)) {
+        unique[row['code'] as String] = row;
+      }
+      final sorted = unique.values.toList()..sort((a, b) {
+        // Exact item codes/names first, then stable alphabetical order.
+        int rank(Row row) => row['code_key'] == normalized ? 0 : row['name_key'] == normalized ? 1 : 2;
+        final priority = rank(a).compareTo(rank(b));
+        if (priority != 0) return priority;
+        final name = (a['name_key'] as String).compareTo(b['name_key'] as String);
+        return name != 0 ? name : (a['code'] as String).compareTo(b['code'] as String);
+      });
+      results = sorted.skip(offset).take(15).toList();
+    } else {
+      results = db.select('SELECT * FROM catalog_items WHERE scope=? AND generation=? AND code_key=? UNION SELECT * FROM catalog_items WHERE scope=? AND generation=? AND name_key=? UNION SELECT i.* FROM catalog_barcodes b JOIN catalog_items i ON i.scope=b.scope AND i.generation=b.generation AND i.code=b.code WHERE b.scope=? AND b.generation=? AND b.barcode=? LIMIT 2',
+            [scope,generation,normalized,scope,generation,normalized,scope,generation,term.trim()],
+          );
+    }
+    return results.map((row) => <String,Object?>{
+      'item_code': row['code'],
+      'item_name': row['name'],
+      'uom': row['uom'],
+      'currency': row['currency'],
+      'price_list_rate': row['rate'],
+      if (!prefix && db.select(
+        'SELECT 1 FROM catalog_barcodes WHERE scope=? AND generation=? AND barcode=? AND code=?',
+        [scope,generation,term.trim(),row['code']],
+      ).isNotEmpty) 'barcode': term.trim(),
+    }).toList();
+  }
+
+
+Future<List<Map<String, Object?>>> _backgroundSuggestions(String path, String scope, String term) =>
+    Isolate.run(() {
+      final db = sqlite3.open(path, mode: OpenMode.readOnly);
+      try {
+        db.execute('PRAGMA busy_timeout=1000');
+        db.execute('BEGIN');
+        try {
+          final rows = _lookupCatalog(db, scope, term, prefix: true);
+          db.execute('COMMIT');
+          return rows;
+        } catch (_) {
+          db.execute('ROLLBACK');
+          rethrow;
+        }
+      } finally {
+        db.close();
+      }
+    });
