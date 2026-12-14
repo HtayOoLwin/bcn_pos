@@ -441,12 +441,6 @@ class _LoginPageState extends State<LoginPage> {
                         SizedBox(height: gap),
                         const Divider(height: 1),
                         const SizedBox(height: 8),
-                        const Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                          Icon(Icons.verified_user_outlined, color: green, size: 18),
-                          SizedBox(width: 8),
-                          Text('Secure ERPNext Login', style: TextStyle(color: muted)),
-                        ]),
-                        const SizedBox(height: 6),
                         const Text('BCN POS v1.0.0 · Powered by BCN', textAlign: TextAlign.center, style: TextStyle(color: muted, fontSize: 12)),
                         if (widget.onDemo != null)
                           TextButton(onPressed: _busy ? null : widget.onDemo, child: const Text('Open offline UI demo (sample data)')),
