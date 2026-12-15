@@ -287,7 +287,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
 
   Map<String, Decimal?> _linePrices(LiveItem item, int qty, {bool unit = false}) {
     final prices = <String, Decimal?>{
-      for (final currency in [_primaryCurrency, if (_secondaryCurrency != null) _secondaryCurrency!])
+      for (final currency in [_primaryCurrency, ?_secondaryCurrency])
         currency: _listedAmount(item, qty, currency),
     };
     final actual = _previewLines[(item.code, item.uom)];
