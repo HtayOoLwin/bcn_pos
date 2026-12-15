@@ -185,15 +185,12 @@ class _LiveCartPageState extends State<LiveCartPage> {
   }
 
   Widget _dualAmount(Decimal? amount, {bool bold = false, bool large = false,
-      Map<String, Decimal?>? listed, bool fixedOrder = false}) {
-    final secondary = _secondaryCurrency;
-    final fixed = fixedOrder && secondary != null;
-    final currencies = fixed ? ['USD', 'KHR'] : [_primaryCurrency, ?secondary];
+      Map<String, Decimal?>? listed}) {
+    final currencies = [_primaryCurrency, ?_secondaryCurrency];
     Widget amountLine(String currency, {required bool secondaryLine}) {
-      // In the summary, both currency rows keep their height and position.
-      // Selection changes emphasis only, not typography or layout.
-      final fontSize = fixed ? (large ? 36.0 : 14.0)
-          : secondaryLine ? (large ? 22.0 : 11.0) : (large ? 54.0 : 14.0);
+      // The selected currency always occupies the primary row.
+      // Row heights depend only on position, never on the currency or amount.
+      final fontSize = secondaryLine ? (large ? 22.0 : 11.0) : (large ? 54.0 : 14.0);
       return SizedBox(
         height: fontSize * 1.4,
         child: FittedBox(
@@ -1297,7 +1294,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
                             child: Row(children: [
                               const Text('Subtotal', style: TextStyle(color: muted)),
                               const SizedBox(width: 8),
-                              Expanded(child: Align(alignment: Alignment.centerRight, child: _dualAmount(null, bold: true, fixedOrder: true, listed: _summaryPrices(_subtotalFor)))),
+                              Expanded(child: Align(alignment: Alignment.centerRight, child: _dualAmount(null, bold: true, listed: _summaryPrices(_subtotalFor)))),
                             ]),
                           ),
                           for (final entry in [('Discount', false), ('Additional Tax', true)])
@@ -1307,14 +1304,14 @@ class _LiveCartPageState extends State<LiveCartPage> {
                                 Text(entry.$1, style: const TextStyle(color: muted)),
                                 const SizedBox(width: 8),
                                 Expanded(child: Align(alignment: Alignment.centerRight,
-                                  child: _dualAmount(null, bold: true, fixedOrder: true, listed: _summaryPrices((currency) => _adjustmentFor(currency, tax: entry.$2))))),
+                                  child: _dualAmount(null, bold: true, listed: _summaryPrices((currency) => _adjustmentFor(currency, tax: entry.$2))))),
                               ]),
                             ),
                           const Divider(height: 16),
                           Text('ESTIMATED TOTAL · $_primaryCurrency',
                             maxLines: 1, overflow: TextOverflow.ellipsis,
                             style: const TextStyle(color: muted)),
-                          Align(alignment: Alignment.centerRight, child: _dualAmount(null, large: true, fixedOrder: true, listed: _summaryPrices(_totalFor))),
+                          Align(alignment: Alignment.centerRight, child: _dualAmount(null, large: true, listed: _summaryPrices(_totalFor))),
                           // Reserve status space even when requests finish, so
                           // the outer FittedBox never rescales the summary.
                           _summaryStatus(
