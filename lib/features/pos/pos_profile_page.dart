@@ -119,7 +119,7 @@ class _PosProfilePageState extends State<PosProfilePage> {
     final profile = _selected;
     return Scaffold(
       appBar: AppBar(
-        backgroundColor: red,
+        backgroundColor: blue,
         foregroundColor: Colors.white,
         automaticallyImplyLeading: false,
         title: const Text('BCN POS'),
@@ -190,7 +190,7 @@ class _PosProfilePageState extends State<PosProfilePage> {
                     const SizedBox(height: 20),
                     if (_busy) const LinearProgressIndicator(),
                     FilledButton(
-                      style: FilledButton.styleFrom(backgroundColor: red),
+                      style: FilledButton.styleFrom(backgroundColor: blue),
                       onPressed: _busy || profile == null ? null : _checkOpening,
                       child: const Text('Check POS Opening Entry'),
                     ),

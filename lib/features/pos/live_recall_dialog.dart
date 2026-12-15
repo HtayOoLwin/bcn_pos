@@ -135,9 +135,9 @@ class _LiveRecallDialogState extends State<LiveRecallDialog> {
   Widget _saleCard(HeldSale sale, bool selected) {
     final currency = _primary(sale);
     return Material(
-      color: selected ? const Color(0xffedf8f1) : Colors.white,
+      color: selected ? blueSelected : Colors.white,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9),
-        side: BorderSide(color: selected ? green : const Color(0xffdddddd),
+        side: BorderSide(color: selected ? blue : const Color(0xffdddddd),
           width: selected ? 2 : 1)),
       child: InkWell(
         borderRadius: BorderRadius.circular(9),
@@ -148,7 +148,7 @@ class _LiveRecallDialogState extends State<LiveRecallDialog> {
           children: [
             Row(children: [
               Expanded(child: Text(_holdNo(sale), style: const TextStyle(fontWeight: FontWeight.w600))),
-              if (selected) const Icon(Icons.check_circle, color: green, size: 19),
+              if (selected) const Icon(Icons.check_circle, color: blue, size: 19),
             ]),
             const SizedBox(height: 2),
             Text(sale.customer.name, maxLines: 1, overflow: TextOverflow.ellipsis,
@@ -251,7 +251,7 @@ class _LiveRecallDialogState extends State<LiveRecallDialog> {
       insetPadding: const EdgeInsets.all(16),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       child: SizedBox(width: width, height: height, child: Column(children: [
-        Container(color: red, height: 42, padding: const EdgeInsets.only(left: 12, right: 4),
+        Container(color: blue, height: 42, padding: const EdgeInsets.only(left: 12, right: 4),
           child: Row(children: [
             const Icon(Icons.history, color: Colors.white, size: 21),
             const SizedBox(width: 8),

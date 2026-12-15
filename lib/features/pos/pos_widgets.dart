@@ -28,7 +28,7 @@ class PosHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Container(
     height: 88,
-    color: red,
+    color: blue,
     padding: const EdgeInsets.fromLTRB(22, 0, 6, 0),
     child: Row(
       children: [
@@ -131,10 +131,10 @@ class PosHeader extends StatelessWidget {
             icon: const Icon(Icons.lock_clock, size: 18),
             label: const Text('Close Shift'),
             style: FilledButton.styleFrom(
-              backgroundColor: const Color(0xffffc107),
-              foregroundColor: const Color(0xff352500),
-              disabledBackgroundColor: const Color(0xffd5a950),
-              disabledForegroundColor: const Color(0xff68532c),
+              backgroundColor: green,
+              foregroundColor: Colors.white,
+              disabledBackgroundColor: Colors.white24,
+              disabledForegroundColor: Colors.white54,
               minimumSize: const Size(118, 44),
               padding: const EdgeInsets.symmetric(horizontal: 12),
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
@@ -150,9 +150,9 @@ class PosHeader extends StatelessWidget {
             label: Text(exitLabel),
             style: FilledButton.styleFrom(
               backgroundColor: Colors.white,
-              foregroundColor: red,
+              foregroundColor: blue,
               disabledBackgroundColor: Colors.white54,
-              disabledForegroundColor: const Color(0xff75434a),
+              disabledForegroundColor: muted,
               minimumSize: const Size(108, 44),
               padding: const EdgeInsets.symmetric(horizontal: 12),
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
@@ -294,7 +294,7 @@ class CartTable extends StatelessWidget {
       child: Column(
         children: [
           Container(
-            color: const Color(0xffe8ebef),
+            color: blueTint,
             height: 45,
             child: Row(
               children: [
@@ -325,7 +325,7 @@ class CartTable extends StatelessWidget {
                         onTap: () => pos.select(i),
                         child: Container(
                           color: pos.selected == i
-                              ? const Color(0xffe0f2e8)
+                              ? blueSelected
                               : index.isOdd
                               ? const Color(0xfff7f8f9)
                               : Colors.white,
@@ -500,7 +500,7 @@ class PaymentSummary extends StatelessWidget {
                 children: [
                   const Text(
                     'PAYMENT SUMMARY',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: blue),
                   ),
                   const SizedBox(height: 8),
                   amountRow('Subtotal', pos.subtotal),
@@ -591,7 +591,7 @@ class _PremiumBarcodePainter extends CustomPainter {
     canvas.scale(size.width / 64, size.height / 64);
     canvas.drawRRect(
       RRect.fromRectAndRadius(const Rect.fromLTWH(0, 0, 64, 64), const Radius.circular(13)),
-      Paint()..color = const Color(0xff08784b),
+      Paint()..color = green,
     );
     final frame = Path()
       ..moveTo(10, 22)..lineTo(10, 12)..quadraticBezierTo(10, 10, 12, 10)..lineTo(22, 10)

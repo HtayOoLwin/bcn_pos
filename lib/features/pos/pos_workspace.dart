@@ -61,7 +61,7 @@ class _PosWorkspaceState extends State<PosWorkspace> {
       child: Scaffold(
         appBar: AppBar(
           automaticallyImplyLeading: false,
-          backgroundColor: red,
+          backgroundColor: blue,
           foregroundColor: Colors.white,
           toolbarHeight: 58,
           title: Row(children: [

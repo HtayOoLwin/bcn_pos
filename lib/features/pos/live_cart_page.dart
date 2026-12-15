@@ -1193,7 +1193,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
     final start = _page * _pageSize;
     final visible = _cart.skip(start).take(_pageSize).toList();
     return Panel(child: Column(children: [
-      Container(color: const Color(0xffe8ebef), height: 45, child: Row(children: [
+      Container(color: blueTint, height: 45, child: Row(children: [
         _heading('#', 4),
         _heading('ITEM DESCRIPTION', 30),
         _heading('UOM', 10),
@@ -1210,7 +1210,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
             return InkWell(
               onTap: _busy ? null : () => setState(() => _selected = i),
               child: Container(
-                color: _selected == i ? const Color(0xffe0f2e8)
+                color: _selected == i ? blueSelected
                     : index.isOdd ? const Color(0xfff7f8f9) : Colors.white,
                 padding: const EdgeInsets.symmetric(vertical: 10),
                 child: Row(children: [
@@ -1278,16 +1278,19 @@ class _LiveCartPageState extends State<LiveCartPage> {
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Row(children: [
-                            const Expanded(child: Text('PAYMENT SUMMARY', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold))),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            decoration: BoxDecoration(color: blue, borderRadius: BorderRadius.circular(6)),
+                            child: Row(children: [
+                            const Expanded(child: Text('PAYMENT SUMMARY', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white))),
                             IconButton(
                               tooltip: 'Refresh totals and exchange rate',
                               onPressed: _busy || _previewLoading || _exchangeLoading ? null : _refreshTotals,
-                              icon: const Icon(Icons.refresh, color: green),
+                              icon: const Icon(Icons.refresh, color: Colors.white),
                               constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
                               padding: const EdgeInsets.all(6),
                             ),
-                          ]),
+                          ])),
                           const SizedBox(height: 6),
                           Padding(
                             padding: const EdgeInsets.symmetric(vertical: 4),
@@ -1372,8 +1375,8 @@ class _LiveCartPageState extends State<LiveCartPage> {
       child: Focus(
         child: Scaffold(body: Column(children: [
           PosHeader(customer: _customer, onCustomer: _busy ? null : _chooseCustomer, branch: setup.profile,
-            operatorLabel: '● Shift Open', username: widget.session.user,
-             priceListLabel: '${setup.priceList} · ${setup.currency}',
+            operatorLabel: '● Shift Open', username: widget.session.fullName,
+             priceListLabel: '${setup.priceLists[_primaryCurrency] ?? setup.priceList} · $_primaryCurrency',
             showCloseShift: true, showExit: true,
             onExit: _busy ? null : _exit, exitLabel: 'Sign Out',
             onCloseShift: _busy ? null : _closeShift),
@@ -1630,7 +1633,7 @@ class _ItemResultsState extends State<_ItemResults> {
           height: (size.height - 48).clamp(300.0, 600.0).toDouble(),
           child: Column(children: [
             Container(
-              color: red,
+              color: blue,
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
               child: Row(children: [
                 const PremiumBarcodeIcon(size: 32),
@@ -1676,7 +1679,7 @@ class _ItemResultsState extends State<_ItemResults> {
             if (_error != null) Padding(padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Text(_error!, style: const TextStyle(color: red))),
             Container(
-              color: const Color(0xffe9edf0),
+              color: blueTint,
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
               child: const Row(children: [
                 Expanded(flex: 5, child: Text('ITEM DESCRIPTION', style: TextStyle(fontWeight: FontWeight.bold))),
@@ -1704,7 +1707,7 @@ class _ItemResultsState extends State<_ItemResults> {
                     final selected = _selected == i;
                     final secondary = _otherPrice(item);
                     return Material(
-                      color: selected ? const Color(0xffe5f5eb) : Colors.white,
+                      color: selected ? blueSelected : Colors.white,
                       child: InkWell(
                         onTap: enabled ? () {
                           setState(() => _selected = i);
@@ -1745,7 +1748,7 @@ class _ItemResultsState extends State<_ItemResults> {
                               ],
                             )),
                             SizedBox(width: 36, child: Icon(selected ? Icons.check_circle : Icons.radio_button_unchecked,
-                              color: selected ? green : muted, size: 20)),
+                              color: selected ? blue : muted, size: 20)),
                           ]),
                         ),
                       ),

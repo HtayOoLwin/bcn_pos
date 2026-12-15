@@ -44,7 +44,7 @@ class _LiveHoldDialogState extends State<LiveHoldDialog> {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       child: SizedBox(width: 380, child: SingleChildScrollView(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Container(color: red, height: 42,
+          Container(color: blue, height: 42,
             padding: const EdgeInsets.only(left: 12, right: 4),
             child: Row(children: [
               const Icon(Icons.pause_circle_outline, color: Colors.white, size: 20),

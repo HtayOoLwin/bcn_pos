@@ -18,7 +18,7 @@ Future<T?> posDialog<T>(
         mainAxisSize: MainAxisSize.min,
         children: [
           Container(
-            color: red,
+            color: blue,
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
             child: Row(
               children: [
