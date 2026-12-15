@@ -240,7 +240,7 @@ class _ShiftDialogState extends State<ShiftDialog> {
     return amount == null || !amount.isFinite ? '—' : _number.format(amount);
   }
 
-  Color get _accent => widget.opening ? green : const Color(0xffd97706);
+  Color get _accent => green;
 
   String get _currencyLabel {
     if (!widget.opening && _summary?['native_cash'] == true) {
@@ -346,7 +346,7 @@ class _ShiftDialogState extends State<ShiftDialog> {
     clipBehavior: Clip.antiAlias,
     child: Column(mainAxisSize: MainAxisSize.min, children: [
       Container(
-        color: const Color(0xfff1f3f5),
+        color: blueTint,
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
         child: Row(children: [
           _heading('Payment Method', flex: widget.opening ? 3 : 2),

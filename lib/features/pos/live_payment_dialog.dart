@@ -177,7 +177,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
         width: 440,
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           Container(
-            color: red,
+            color: blue,
             height: 40,
             padding: const EdgeInsets.only(left: 12, right: 2),
             child: Row(children: [
@@ -227,7 +227,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                       child: ChoiceChip(
                         label: Text(mode, style: const TextStyle(fontSize: 12)),
                         selected: _selectedMode == mode,
-                        selectedColor: const Color(0xffe0f2e8),
+                        selectedColor: greenTint,
                         checkmarkColor: green,
                         visualDensity: VisualDensity.compact,
                         materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,

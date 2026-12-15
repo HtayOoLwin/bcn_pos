@@ -252,11 +252,11 @@ class _LoginPageState extends State<LoginPage> {
               Padding(
                 padding: const EdgeInsets.only(bottom: 6),
                 child: Material(
-                  color: _selectedProfile == item.name ? const Color(0xfffff3f4)
+                  color: _selectedProfile == item.name ? blueSelected
                     : _canSelect(item.name) ? Colors.white : const Color(0xfff8f9fa),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(8),
-                    side: BorderSide(color: _selectedProfile == item.name ? red : line),
+                    side: BorderSide(color: _selectedProfile == item.name ? blue : line),
                   ),
                   child: InkWell(
                     borderRadius: BorderRadius.circular(8),
@@ -266,7 +266,7 @@ class _LoginPageState extends State<LoginPage> {
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                       child: Row(children: [
                         Icon(_canSelect(item.name) ? Icons.point_of_sale : Icons.lock_outline,
-                          color: _canSelect(item.name) ? red : muted, size: 23),
+                          color: _canSelect(item.name) ? blue : muted, size: 23),
                         const SizedBox(width: 10),
                         Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                           Text(item.name, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600,
@@ -280,7 +280,7 @@ class _LoginPageState extends State<LoginPage> {
                         Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
                           if (_canSelect(item.name))
                             Icon(_selectedProfile == item.name ? Icons.check_circle : Icons.radio_button_unchecked,
-                              size: 18, color: _selectedProfile == item.name ? red : muted),
+                              size: 18, color: _selectedProfile == item.name ? blue : muted),
                           Text(item.occupied ? 'Occupied' : item.name == _activeProfile ? 'My Active Shift'
                             : !_canSelect(item.name) ? 'Locked' : item.isDefault ? 'Default' : 'Available',
                             style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600,
@@ -311,7 +311,7 @@ class _LoginPageState extends State<LoginPage> {
         Padding(padding: const EdgeInsets.only(top: 6), child: Text(_error!, style: const TextStyle(color: red))),
       const SizedBox(height: 10),
       SizedBox(height: 40, child: FilledButton(
-        style: FilledButton.styleFrom(backgroundColor: red),
+        style: FilledButton.styleFrom(backgroundColor: blue),
         onPressed: _busy || _selectedProfile == null || !_canSelect(_selectedProfile!) ? null : _continueProfile,
         child: _busy
           ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
@@ -424,7 +424,7 @@ class _LoginPageState extends State<LoginPage> {
                         CheckboxListTile(
                           value: _remember,
                           onChanged: _busy ? null : (value) => setState(() => _remember = value ?? false),
-                          activeColor: red,
+                          activeColor: blue,
                           dense: true,
                           visualDensity: VisualDensity.compact,
                           contentPadding: EdgeInsets.zero,
@@ -436,7 +436,7 @@ class _LoginPageState extends State<LoginPage> {
                         SizedBox(
                           height: 44,
                           child: FilledButton(
-                            style: FilledButton.styleFrom(backgroundColor: red),
+                            style: FilledButton.styleFrom(backgroundColor: blue),
                             onPressed: _busy ? null : _submit,
                             child: _busy
                               ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
@@ -468,7 +468,7 @@ class _BrandPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      color: red,
+      color: blue,
       alignment: Alignment.center,
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(32),
