@@ -9,12 +9,14 @@ class PosBootstrap {
     required this.warehouse,
     required this.currency,
     required this.priceList,
+    this.priceLists = const {},
     required this.customer,
     required this.payments,
     required this.openingEntry,
   });
 
   final String user, profile, company, warehouse, currency, priceList, customer;
+  final Map<String, String> priceLists;
   final List<String> payments;
   final String? openingEntry;
 
@@ -86,13 +88,29 @@ class PosBootstrap {
       if (requiredOpening != (openingName == null)) {
         throw const FormatException('Inconsistent POS Opening Entry status.');
       }
+      final currency = requiredField('currency');
+      final priceList = requiredField('selling_price_list');
+      final priceLists = <String, String>{currency: priceList};
+      final configured = data['price_lists'];
+      if (configured is Map) {
+        for (final entry in configured.entries) {
+          if (entry.key is String && entry.value is String &&
+              (entry.value as String).isNotEmpty) {
+            priceLists[entry.key as String] = entry.value as String;
+          }
+        }
+      }
+      if (priceLists[currency] != priceList) {
+        throw const FormatException('Inconsistent default Price List.');
+      }
       return PosBootstrapResult(setup: PosBootstrap(
         user: session.user,
         profile: profile,
         company: company,
         warehouse: requiredField('warehouse'),
-        currency: requiredField('currency'),
-        priceList: requiredField('selling_price_list'),
+        currency: currency,
+        priceList: priceList,
+        priceLists: Map.unmodifiable(priceLists),
         customer: data['customer']?.toString() ?? '',
         payments: List.unmodifiable(payments),
         openingEntry: openingName,

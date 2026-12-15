@@ -1270,7 +1270,15 @@ class _LiveCartPageState extends State<LiveCartPage> {
                                     dense: true,
                                     title: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis),
                                     subtitle: Text(item.code, maxLines: 1, overflow: TextOverflow.ellipsis),
-                                    trailing: Text(_money(item.rate, item.currency)),
+                                    trailing: Column(
+                                      mainAxisAlignment: MainAxisAlignment.center,
+                                      crossAxisAlignment: CrossAxisAlignment.end,
+                                      children: [
+                                        Text(_money(item.rate, item.currency)),
+                                        if (_listedOtherPrice(item) case final String price)
+                                          Text(price, style: const TextStyle(fontSize: 12)),
+                                      ],
+                                    ),
                                     onTap: _busy || !_canAdd(item) ? null : () {
                                       _query.clear();
                                       _addItem(item);
@@ -1428,15 +1436,7 @@ class _ItemResultsState extends State<_ItemResults> {
   }
 
   String? _otherPrice(LiveItem item) {
-    final rate = item.rate;
-    final exchange = widget.exchange;
-    if (exchange == null || rate == null || !rate.isFinite ||
-        !LiveExchange.supports(item.currency)) {
-      return null;
-    }
-    final other = item.currency == 'USD' ? 'KHR' : 'USD';
-    final converted = exchange.convert(Decimal.parse(rate.toString()), item.currency, other);
-    return converted == null ? null : '≈ ${_money(converted, other)}';
+    return _listedOtherPrice(item);
   }
 
   @override
@@ -1611,6 +1611,13 @@ String _symbol(String currency) => switch (currency) {
   'GBP' => '£',
   _ => currency,
 };
+
+String? _listedOtherPrice(LiveItem item) {
+  if (!LiveExchange.supports(item.currency)) return null;
+  final other = item.currency == 'USD' ? 'KHR' : 'USD';
+  final rate = item.priceFor(other);
+  return rate == null ? null : _money(rate, other);
+}
 
 String _money(Object? value, String currency) {
   if (value == null) return '—';

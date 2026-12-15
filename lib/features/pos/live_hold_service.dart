@@ -30,6 +30,7 @@ class HeldSale {
       'item_code': row.item.code, 'item_name': row.item.name,
       'uom': row.item.uom, 'currency': row.item.currency,
       'price_list_rate': row.item.rate, 'actual_qty': row.item.stock,
+      'prices': row.item.prices,
       'barcode': row.item.barcode, 'qty': row.qty,
     }],
   };

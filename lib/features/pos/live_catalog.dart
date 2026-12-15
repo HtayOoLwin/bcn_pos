@@ -13,10 +13,27 @@ class LiveItem {
     required this.currency,
     required this.stock,
     required this.barcode,
+    this.prices = const {},
   });
 
   final String code, name, uom, currency, barcode;
   final num? rate, stock;
+  final Map<String, num> prices;
+
+  num? priceFor(String target) => target == currency ? rate : prices[target];
+
+  static Map<String, num> parsePrices(Object? raw) {
+    final result = <String, num>{};
+    if (raw is Map) {
+      for (final entry in raw.entries) {
+        final value = num.tryParse(entry.value.toString());
+        if (entry.key is String && value != null && value.isFinite && value >= 0) {
+          result[entry.key as String] = value;
+        }
+      }
+    }
+    return Map.unmodifiable(result);
+  }
 
   factory LiveItem.fromMap(Map<dynamic, dynamic> row) => LiveItem(
     code: row['item_code']?.toString() ?? '',
@@ -26,6 +43,7 @@ class LiveItem {
     barcode: row['barcode']?.toString() ?? '',
     rate: num.tryParse(row['price_list_rate']?.toString() ?? ''),
     stock: num.tryParse(row['actual_qty']?.toString() ?? ''),
+    prices: parsePrices(row['prices']),
   );
 }
 
@@ -144,8 +162,17 @@ class LiveCatalog {
       throw const FormatException('Invalid ERPNext item response.');
     }
     final rows = message['items'] as List;
-    return rows.whereType<Map>().map(LiveItem.fromMap)
+    final items = rows.whereType<Map>().map(LiveItem.fromMap)
         .where((item) => item.code.isNotEmpty).toList();
+    // Use the synced catalog when available; never infer another list's price.
+    return items.map((item) {
+      final matches = local.lookup(item.code).where((row) =>
+          row['item_code'] == item.code && row['uom'] == item.uom).toList();
+      if (matches.length != 1) return item;
+      return LiveItem(code: item.code, name: item.name, uom: item.uom,
+        rate: item.rate, currency: item.currency, stock: item.stock,
+        barcode: item.barcode, prices: LiveItem.parsePrices(matches.single['prices']));
+    }).toList();
   }
 
   Future<List<LiveItem>> suggestions(String term) async {

@@ -28,13 +28,13 @@ class LocalCatalog {
     final folder = Directory('${directory.path}/catalog');
     await folder.create(recursive: true);
     if (_closed) return;
-    final dbPath = '${folder.path}/catalog_v1.sqlite';
+    final dbPath = '${folder.path}/catalog_v2.sqlite';
     final db = sqlite3.open(dbPath);
     _dbPath = dbPath;
     _db = db;
     db.execute('PRAGMA journal_mode=WAL');
     db.execute('CREATE TABLE IF NOT EXISTS catalog_meta (scope TEXT PRIMARY KEY, generation TEXT NOT NULL, completed_at INTEGER NOT NULL)');
-    db.execute('CREATE TABLE IF NOT EXISTS catalog_items (scope TEXT NOT NULL, generation TEXT NOT NULL, code TEXT NOT NULL, code_key TEXT NOT NULL, name TEXT NOT NULL, name_key TEXT NOT NULL, uom TEXT NOT NULL, currency TEXT NOT NULL, rate TEXT, PRIMARY KEY(scope,generation,code))');
+    db.execute('CREATE TABLE IF NOT EXISTS catalog_items (scope TEXT NOT NULL, generation TEXT NOT NULL, code TEXT NOT NULL, code_key TEXT NOT NULL, name TEXT NOT NULL, name_key TEXT NOT NULL, uom TEXT NOT NULL, currency TEXT NOT NULL, rate TEXT, prices TEXT NOT NULL, PRIMARY KEY(scope,generation,code))');
     db.execute('CREATE TABLE IF NOT EXISTS catalog_barcodes (scope TEXT NOT NULL, generation TEXT NOT NULL, barcode TEXT NOT NULL, code TEXT NOT NULL, PRIMARY KEY(scope,generation,barcode,code))');
     db.execute('CREATE INDEX IF NOT EXISTS catalog_code_idx ON catalog_items(scope,generation,code_key)');
     db.execute('CREATE INDEX IF NOT EXISTS catalog_name_idx ON catalog_items(scope,generation,name_key)');
@@ -49,6 +49,8 @@ class LocalCatalog {
   String get _scope => jsonEncode([
     session.client.options.baseUrl, session.user, setup.company,
     setup.profile, setup.warehouse, setup.priceList, setup.currency,
+    for (final key in (setup.priceLists.keys.toList()..sort()))
+      [key, setup.priceLists[key]],
   ]);
 
   static String key(String value) => value.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
@@ -96,9 +98,10 @@ class LocalCatalog {
             final code = raw['item_code'] as String;
             final name = raw['item_name'] as String;
             final rate = raw['price_list_rate'];
-            db.execute('INSERT INTO catalog_items VALUES (?,?,?,?,?,?,?,?,?)', [
+            db.execute('INSERT INTO catalog_items VALUES (?,?,?,?,?,?,?,?,?,?)', [
               _scope, generation, code, key(code), name, key(name),
               raw['uom'], raw['currency'], rate?.toString(),
+              jsonEncode(raw['prices'] is Map ? raw['prices'] : {}),
             ]);
             for (final barcode in (raw['barcodes'] as List).whereType<String>()) {
               db.execute('INSERT OR IGNORE INTO catalog_barcodes VALUES (?,?,?,?)',
@@ -173,7 +176,7 @@ class LocalCatalog {
     final result = <Map<String, Object?>>[];
     for (final match in matches) {
       final rows = db.select(
-        'SELECT code, name, uom, currency, rate FROM catalog_items WHERE scope=? AND generation=? AND code=? LIMIT 1',
+        'SELECT code, name, uom, currency, rate, prices FROM catalog_items WHERE scope=? AND generation=? AND code=? LIMIT 1',
         [_scope, generation, match['code']],
       );
       if (rows.isNotEmpty) {
@@ -182,6 +185,7 @@ class LocalCatalog {
           'item_code': row['code'], 'item_name': row['name'],
           'uom': row['uom'], 'currency': row['currency'],
           'price_list_rate': row['rate'], 'barcode': term,
+          'prices': jsonDecode(row['prices'] as String),
         });
       }
     }
@@ -280,6 +284,7 @@ List<Map<String, Object?>> _lookupCatalog(Database db, String scope, String term
       'uom': row['uom'],
       'currency': row['currency'],
       'price_list_rate': row['rate'],
+      'prices': jsonDecode(row['prices'] as String),
       if (!prefix && db.select(
         'SELECT 1 FROM catalog_barcodes WHERE scope=? AND generation=? AND barcode=? AND code=?',
         [scope,generation,term.trim(),row['code']],
