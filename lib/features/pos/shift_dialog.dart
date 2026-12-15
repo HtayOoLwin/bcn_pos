@@ -165,10 +165,12 @@ class _ShiftDialogState extends State<ShiftDialog> {
         _uncertain = false;
       });
     } catch (error) {
-      if (mounted) setState(() {
-        _error = _describe(error);
-        _uncertain = true;
-      });
+      if (mounted) {
+        setState(() {
+          _error = _describe(error);
+          _uncertain = true;
+        });
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -474,7 +476,7 @@ class _ShiftDialogState extends State<ShiftDialog> {
   Widget _closingNotice() {
     if (_uncertain) {
       return _notice('Verify shift status', [
-        if (_error != null) _error!,
+        ?_error,
         'Refresh before retrying. Your counted amounts are retained.',
       ]);
     }
