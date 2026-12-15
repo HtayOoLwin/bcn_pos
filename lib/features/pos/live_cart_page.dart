@@ -172,6 +172,18 @@ class _LiveCartPageState extends State<LiveCartPage> {
     return converted != null && currency != _primaryCurrency ? '≈ $formatted' : formatted;
   }
 
+  String _listedDisplay(Map<String, Decimal?> prices, String currency) {
+    final exact = prices[currency];
+    if (exact != null) return _money(exact, currency);
+    for (final entry in prices.entries) {
+      final value = entry.value;
+      if (value == null || entry.key == currency) continue;
+      final estimate = _exchange?.convert(value, entry.key, currency);
+      if (estimate != null) return '≈ ${_money(estimate, currency)}';
+    }
+    return '—';
+  }
+
   Widget _dualAmount(Decimal? amount, {bool bold = false, bool large = false, Map<String, Decimal?>? listed}) {
     final secondary = _secondaryCurrency;
     Widget amountLine(String currency, {required bool secondaryLine}) {
@@ -182,7 +194,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
           fit: BoxFit.scaleDown,
           alignment: Alignment.centerRight,
           child: Text(
-            listed != null ? _money(listed[currency], currency) :
+            listed != null ? _listedDisplay(listed, currency) :
                  amount == null ? '—' : _displayPrice(amount, currency),
             style: TextStyle(
               fontSize: fontSize,
@@ -288,34 +300,37 @@ class _LiveCartPageState extends State<LiveCartPage> {
       item.rate!.isFinite && item.rate! >= 0 &&
       item.currency == widget.setup.currency && item.uom.isNotEmpty;
 
-  Decimal? _listedAmount(LiveItem item, int qty, String currency) {
+  // Keep confirmed unit rates by customer and currency, not by display order.
+  // Quantity edits can then redraw immediately without waiting for the API.
+  final _rates = <(String, String, String, String), Decimal>{};
+  final _lastAdjustments = <(String, String), ({Decimal discount, Decimal tax})>{};
+  String _customerKey(String customer) => customer.trim().toLowerCase();
+
+  String? _pricingCustomer(String currency) =>
+      currency == _primaryCurrency ? _customer.code : _comparisonCustomer;
+
+  Decimal? _unitRate(LiveItem item, String currency) {
+    final customer = _pricingCustomer(currency);
+    if (customer != null) {
+      final rate = _rates[(_customerKey(customer), currency, item.code, item.uom)];
+      if (rate != null) return rate;
+    }
     final rate = item.priceFor(currency);
-    return rate == null ? null : Decimal.parse(rate.toString()) * Decimal.fromInt(qty);
+    return rate == null ? null : Decimal.tryParse(rate.toString());
   }
 
-  Map<String, Decimal?> _linePrices(LiveItem item, int qty, {bool unit = false}) {
-    final prices = <String, Decimal?>{
-      for (final currency in [_primaryCurrency, ?_secondaryCurrency])
-        currency: _listedAmount(item, qty, currency),
-    };
-    final other = _secondaryCurrency;
-    final alternate = _secondaryLines[(item.code, item.uom)];
-    if (other != null && alternate != null) {
-      prices[other] = alternate * Decimal.fromInt(qty);
-    }
-    final actual = _previewLines[(item.code, item.uom)];
-    if (actual != null) {
-      prices[_primaryCurrency] = unit ? actual.rate : actual.rate * Decimal.fromInt(qty);
-    }
-    return prices;
-  }
+  Map<String, Decimal?> _linePrices(LiveItem item, int qty) => {
+    for (final currency in [_primaryCurrency, ?_secondaryCurrency])
+      currency: _unitRate(item, currency) == null
+        ? null : _unitRate(item, currency)! * Decimal.fromInt(qty),
+  };
 
-  Decimal? get _total {
+  Decimal? _localSubtotal(String currency) {
     var total = Decimal.zero;
     for (final row in _cart) {
-      final amount = _listedAmount(row.item, row.qty, _primaryCurrency);
-      if (amount == null) return null;
-      total += amount;
+      final rate = _unitRate(row.item, currency);
+      if (rate == null) return null;
+      total += rate * Decimal.fromInt(row.qty);
     }
     return total;
   }
@@ -325,23 +340,45 @@ class _LiveCartPageState extends State<LiveCartPage> {
   ({Decimal subtotal, Decimal discount, Decimal tax, Decimal total})? _preview;
   String? _previewError;
   bool _previewLoading = false;
-  final _previewLines = <(String, String), ({Decimal rate})>{};
-  final _secondaryLines = <(String, String), Decimal>{};
+  bool _comparisonLoading = false;
+  String? _comparisonError;
   ({Decimal subtotal, Decimal discount, Decimal tax, Decimal total})? _secondaryPreview;
 
   String? get _comparisonCustomer {
-    final code = _customer.code.trim().toLowerCase();
+    final code = _customerKey(_customer.code);
     final other = _secondaryCurrency;
-    if (other == null || !widget.setup.priceLists.containsKey(other)) return null;
+    if (other == null) return null;
     if (code != 'walk in usd' && code != 'walk in khr') return null;
     return 'Walk In $other';
   }
 
-  Map<String, Decimal?>? _summaryPrices(Decimal? primary, Decimal? secondary) {
-    final other = _secondaryCurrency;
-    if (other == null || secondary == null) return null;
-    return {_primaryCurrency: primary, other: secondary};
+  Decimal? _subtotalFor(String currency) =>
+      (currency == _primaryCurrency ? _preview : _secondaryPreview)?.subtotal
+      ?? _localSubtotal(currency);
+
+  Decimal? _adjustmentFor(String currency, {required bool tax}) {
+    if (_cart.isEmpty) return Decimal.zero;
+    final preview = currency == _primaryCurrency ? _preview : _secondaryPreview;
+    if (preview != null) return tax ? preview.tax : preview.discount;
+    final customer = _pricingCustomer(currency);
+    if (customer == null) return null;
+    final last = _lastAdjustments[(_customerKey(customer), currency)];
+    return last == null ? null : (tax ? last.tax : last.discount);
   }
+
+  Decimal? _totalFor(String currency) {
+    final preview = currency == _primaryCurrency ? _preview : _secondaryPreview;
+    if (preview != null) return preview.total;
+    final subtotal = _subtotalFor(currency);
+    if (subtotal == null) return null;
+    return subtotal - (_adjustmentFor(currency, tax: false) ?? Decimal.zero)
+        + (_adjustmentFor(currency, tax: true) ?? Decimal.zero);
+  }
+
+  Map<String, Decimal?> _summaryPrices(Decimal? Function(String) value) => {
+    for (final currency in [_primaryCurrency, ?_secondaryCurrency])
+      currency: value(currency),
+  };
 
   Future<void> _loadSecondaryPreview(int revision, String customer, String currency, String items) async {
     try {
@@ -353,7 +390,8 @@ class _LiveCartPageState extends State<LiveCartPage> {
       if (!mounted || revision != _previewRevision) return;
       final data = response.data?['message'];
       if (data is! Map || data['invoice_currency'] != currency ||
-          data['selling_price_list'] != widget.setup.priceLists[currency] ||
+          (widget.setup.priceLists.containsKey(currency) &&
+              data['selling_price_list'] != widget.setup.priceLists[currency]) ||
           data['invoice_totals'] is! Map || data['items'] is! List) {
         throw const FormatException('Invalid comparison pricing response.');
       }
@@ -373,17 +411,27 @@ class _LiveCartPageState extends State<LiveCartPage> {
         tax: amount('additional_tax'), total: amount('grand_total'));
       setState(() {
         _secondaryPreview = preview;
-        _secondaryLines..clear()..addAll(lines);
+        for (final entry in lines.entries) {
+          _rates[(_customerKey(customer), currency, entry.key.$1, entry.key.$2)] = entry.value;
+        }
+        _lastAdjustments[(_customerKey(customer), currency)] =
+            (discount: preview.discount, tax: preview.tax);
+        _comparisonLoading = false;
+        _comparisonError = null;
       });
     } catch (error) {
       // A comparison must never prevent checkout in the selected currency.
       debugPrint('POS comparison preview: $error');
+      if (mounted && revision == _previewRevision) {
+        setState(() {
+          _comparisonLoading = false;
+          _comparisonError = 'Comparison unavailable · check alternate customer pricing';
+        });
+      }
     }
   }
 
-  Decimal? get _displayDiscount => _cart.isEmpty ? Decimal.zero : _preview?.discount;
-  Decimal? get _displayTax => _cart.isEmpty ? Decimal.zero : _preview?.tax;
-  Decimal? get _displayTotal => _preview?.total ?? _total;
+  Decimal? get _displayTotal => _totalFor(_primaryCurrency);
 
   void _refreshTotals() {
     _schedulePreview(immediate: true);
@@ -397,12 +445,13 @@ class _LiveCartPageState extends State<LiveCartPage> {
     if (!mounted) return;
     setState(() {
       _preview = null;
-      _previewLines.clear();
       _secondaryPreview = null;
-      _secondaryLines.clear();
+      _comparisonError = null;
+      _comparisonLoading = _cart.isNotEmpty && _comparisonCustomer != null;
       if (_cart.isEmpty) {
         _recalledId = null;
-        _previewLines.clear();
+        _rates.clear();
+        _lastAdjustments.clear();
       }
       _previewError = null;
       _previewLoading = _cart.isNotEmpty;
@@ -423,7 +472,6 @@ class _LiveCartPageState extends State<LiveCartPage> {
     if (customerCode.isEmpty) {
       setState(() {
         _preview = null;
-        _previewLines.clear();
         _previewLoading = false;
         _previewError = 'Select a customer (F6) before calculating totals';
       });
@@ -477,16 +525,17 @@ class _LiveCartPageState extends State<LiveCartPage> {
       final total = amount('grand_total');
       setState(() {
         _preview = (subtotal: subtotal, discount: discount, tax: tax, total: total);
-        _previewLines
-          ..clear()
-          ..addAll(actualLines);
+        for (final entry in actualLines.entries) {
+          _rates[(_customerKey(customerCode), _primaryCurrency, entry.key.$1, entry.key.$2)] = entry.value.rate;
+        }
+        _lastAdjustments[(_customerKey(customerCode), _primaryCurrency)] =
+            (discount: discount, tax: tax);
         _previewLoading = false;
       });
     } catch (error) {
       if (!mounted || revision != _previewRevision) return;
       setState(() {
         _preview = null;
-        _previewLines.clear();
         _previewLoading = false;
         _previewError = 'Totals unavailable · check ERPNext preview API';
       });
@@ -644,7 +693,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
   bool _holdsReady = false;
   String? _recalledId;
   bool get _canHold => !_busy && _holdsReady && !_paymentChecking &&
-      !_hasPendingPayment && _cart.isNotEmpty && _displayTotal != null;
+      !_hasPendingPayment && _cart.isNotEmpty && !_previewLoading && _preview != null && _displayTotal != null;
   bool get _canRecall => !_busy && _holdsReady && !_paymentChecking &&
       !_hasPendingPayment && _cart.isEmpty && _held.isNotEmpty;
 
@@ -1174,7 +1223,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
                     Text('${row.qty}', style: const TextStyle(fontWeight: FontWeight.bold)),
                     IconButton(onPressed: _busy ? null : () => _quantity(i, row.qty + 1), icon: const Icon(Icons.add, size: 18)),
                   ])), 20, align: Alignment.center),
-                  _cell(_dualAmount(null, listed: _linePrices(row.item, 1, unit: true)), 15, align: Alignment.centerRight),
+                  _cell(_dualAmount(null, listed: _linePrices(row.item, 1)), 15, align: Alignment.centerRight),
                   _cell(_dualAmount(null, bold: true, listed: _linePrices(row.item, row.qty)), 16, align: Alignment.centerRight),
                   _cell(FittedBox(child: IconButton(onPressed: _busy ? null : () => _quantity(i, 0), icon: const Icon(Icons.close, color: red))), 5),
                 ]),
@@ -1232,22 +1281,26 @@ class _LiveCartPageState extends State<LiveCartPage> {
                             child: Row(children: [
                               const Text('Subtotal', style: TextStyle(color: muted)),
                               const SizedBox(width: 8),
-                              Expanded(child: Align(alignment: Alignment.centerRight, child: _dualAmount(_preview?.subtotal ?? _total, bold: true, listed: _summaryPrices(_preview?.subtotal ?? _total, _secondaryPreview?.subtotal)))),
+                              Expanded(child: Align(alignment: Alignment.centerRight, child: _dualAmount(null, bold: true, listed: _summaryPrices(_subtotalFor)))),
                             ]),
                           ),
-                          for (final entry in [('Discount', _displayDiscount, _secondaryPreview?.discount), ('Additional Tax', _displayTax, _secondaryPreview?.tax)])
+                          for (final entry in [('Discount', false), ('Additional Tax', true)])
                             Padding(
                               padding: const EdgeInsets.symmetric(vertical: 4),
                               child: Row(children: [
                                 Text(entry.$1, style: const TextStyle(color: muted)),
                                 const SizedBox(width: 8),
                                 Expanded(child: Align(alignment: Alignment.centerRight,
-                                  child: _dualAmount(_cart.isEmpty ? Decimal.zero : entry.$2, bold: true, listed: _summaryPrices(entry.$2, entry.$3)))),
+                                  child: _dualAmount(null, bold: true, listed: _summaryPrices((currency) => _adjustmentFor(currency, tax: entry.$2))))),
                               ]),
                             ),
                           const Divider(height: 16),
                           Text('ESTIMATED TOTAL · $_primaryCurrency', style: const TextStyle(color: muted)),
-                          Align(alignment: Alignment.centerRight, child: _dualAmount(_displayTotal, large: true, listed: _summaryPrices(_displayTotal, _secondaryPreview?.total))),
+                          Align(alignment: Alignment.centerRight, child: _dualAmount(null, large: true, listed: _summaryPrices(_totalFor))),
+                          if (_previewLoading || _comparisonLoading)
+                            const Text('Updating totals…', style: TextStyle(color: muted, fontSize: 11)),
+                          if (_comparisonError != null)
+                            Text(_comparisonError!, style: const TextStyle(color: muted, fontSize: 11)),
                           if (_secondaryPreview != null)
                             Text('Comparison: $_comparisonCustomer', style: const TextStyle(color: muted, fontSize: 11)),
                           if (_previewError != null) Text(_previewError!, style: const TextStyle(color: red, fontSize: 12)),
