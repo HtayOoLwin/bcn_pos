@@ -361,7 +361,7 @@ class _LoginPageState extends State<LoginPage> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         if (!wide)
-                          const Center(child: BcnLogo(size: 112)),
+                          const Center(child: _LogoCard(size: 112)),
                         Text('Welcome back', style: TextStyle(fontSize: compact ? 28 : 32, fontWeight: FontWeight.w700)),
                         const SizedBox(height: 8),
                         const Text('Sign in to your POS account.', style: TextStyle(color: muted)),
@@ -462,6 +462,33 @@ class _LoginPageState extends State<LoginPage> {
   }
 }
 
+class _LogoCard extends StatelessWidget {
+  const _LogoCard({required this.size});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(size * 0.11),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x22000000),
+            blurRadius: 24,
+            offset: Offset(0, 10),
+          ),
+        ],
+      ),
+      child: BcnLogo(size: size),
+    );
+  }
+}
+
 class _BrandPanel extends StatelessWidget {
   const _BrandPanel();
 
@@ -475,7 +502,7 @@ class _BrandPanel extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const BcnLogo(size: 256),
+            const _LogoCard(size: 256),
             const SizedBox(height: 24),
             const Text('BCN POS', style: TextStyle(color: Colors.white, fontSize: 38, fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
