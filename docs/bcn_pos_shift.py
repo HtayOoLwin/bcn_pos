@@ -354,6 +354,11 @@ elif action in ("summary", "close", "status"):
                     frappe.throw("Invalid closing amount")
                 opening_amount = row["opening_amount"]
                 expected_amount = row["expected_amount"]
+                digits = 0 if row["currency"] == "KHR" else 2
+                if value != frappe.utils.flt(value, digits):
+                    frappe.throw("Invalid counted currency precision: " + mode)
+                if frappe.utils.flt(value - expected_amount, digits) != 0:
+                    frappe.throw("Closing amount must match expected amount for " + mode)
                 if opening.get("custom_bcn_cash_snapshot"):
                     digits = 0 if mode == "Cash KHR" else 2
                     if value != frappe.utils.flt(value, digits):

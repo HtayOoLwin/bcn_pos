@@ -169,11 +169,15 @@ class _ShiftDialogState extends State<ShiftDialog> {
       amounts[entry.key] = amount;
     }
     if (!widget.opening) {
+      if (!_closingMatches) {
+        setState(() => _error = 'Actual amounts must match expected amounts for every payment method.');
+        return;
+      }
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
           title: const Text('Close Shift?'),
-          content: const Text('Confirm counted amounts and differences.'),
+          content: const Text('Confirm that all counted amounts match the expected balances.'),
           actions: [
             TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
             FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Close Shift')),
@@ -245,6 +249,22 @@ class _ShiftDialogState extends State<ShiftDialog> {
     return value != null && value.isFinite && value >= 0 && value <= 1000000000000;
   }
 
+  Decimal? _difference(String mode) {
+    final input = _inputs[mode];
+    if (input == null || !_validActual(input)) return null;
+    final actual = Decimal.tryParse(input.text.replaceAll(',', '').trim());
+    final row = _rows.where((row) => row['mode_of_payment'] == mode).firstOrNull;
+    final expected = Decimal.tryParse(row?['expected_amount']?.toString() ?? '');
+    if (actual == null || expected == null) return null;
+    return actual - expected;
+  }
+
+  bool get _closingMatches => _summary != null && _inputs.isNotEmpty &&
+      _rows.length == _inputs.length &&
+      _inputs.keys.every((mode) => _difference(mode) == Decimal.zero);
+
+  bool _matched(String mode) => _difference(mode) == Decimal.zero;
+
   Widget _amountField(TextEditingController input, String mode) => Focus(
     onFocusChange: (focused) {
       if (!focused && mounted && identical(_inputs[mode], input)) {
@@ -270,14 +290,14 @@ class _ShiftDialogState extends State<ShiftDialog> {
         hintText: widget.opening ? '0.00' : 'Enter amount',
         hintStyle: widget.opening ? null : const TextStyle(color: muted, fontSize: 11),
         suffixIcon: widget.opening ? null : Icon(
-          _validActual(input) ? Icons.check_circle : Icons.circle_outlined,
-          size: 15, color: _validActual(input) ? green : const Color(0xffd97706)),
+          _matched(mode) ? Icons.check_circle : Icons.circle_outlined,
+          size: 15, color: _matched(mode) ? green : const Color(0xffd97706)),
         suffixIconConstraints: const BoxConstraints(minWidth: 24, minHeight: 24),
         isDense: true,
         contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
         border: OutlineInputBorder(borderRadius: BorderRadius.circular(5)),
         filled: true,
-        fillColor: widget.opening ? Colors.white : _validActual(input)
+        fillColor: widget.opening ? Colors.white : _matched(mode)
           ? const Color(0xffeaf6ef) : const Color(0xfffff4df),
       ),
       onChanged: (_) => setState(() {}),
@@ -329,11 +349,9 @@ class _ShiftDialogState extends State<ShiftDialog> {
     final row = _rows.firstWhere((r) => r['mode_of_payment'] == mode,
       orElse: () => <String, dynamic>{});
     final currency = row['currency']?.toString() ?? widget.setup.currency;
-    final actual = _parseAmount(input.text);
-    final expected = _parseAmount(row['expected_amount']?.toString() ?? '');
-    final difference = actual == null || expected == null ? null : actual - expected;
+    final difference = _difference(mode);
     final differenceColor = difference == null ? muted :
-      difference.abs() < 0.005 ? green : difference < 0 ? red : const Color(0xffd97706);
+      difference == Decimal.zero ? green : red;
     final symbol = currency == 'USD' ? r'$' : currency == 'KHR' ? '៛' : currency;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
@@ -454,6 +472,11 @@ class _ShiftDialogState extends State<ShiftDialog> {
                   ]),
                   const SizedBox(height: 4),
                   _paymentTable(),
+                  if (!widget.opening && !_closingMatches) ...[
+                    const SizedBox(height: 8),
+                    const Text('Actual must match Expected for every payment method to close the shift.',
+                      style: TextStyle(color: red, fontSize: 12)),
+                  ],
                 ],
                 if (_busy && widget.opening) ...[
                   const SizedBox(height: 8),
@@ -492,7 +515,7 @@ class _ShiftDialogState extends State<ShiftDialog> {
                 const SizedBox(width: 8),
                 FilledButton.icon(
                   style: FilledButton.styleFrom(backgroundColor: _accent, foregroundColor: Colors.white),
-                  onPressed: _busy || _uncertain || (!widget.opening && _summary == null) ? null : _submit,
+                  onPressed: _busy || _uncertain || (!widget.opening && !_closingMatches) ? null : _submit,
                   icon: !widget.opening && _submitting
                     ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
                     : Icon(widget.opening ? Icons.login : Icons.lock_outline, size: 18),
