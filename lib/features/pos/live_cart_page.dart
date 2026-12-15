@@ -153,7 +153,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
   }
 
   Decimal? _converted(Decimal amount, String target) {
-    final source = widget.setup.currency;
+    final source = _primaryCurrency;
     if (target == source) return amount;
     return _exchange?.convert(amount, source, target);
   }
@@ -161,10 +161,10 @@ class _LiveCartPageState extends State<LiveCartPage> {
   String _displayPrice(Decimal amount, String currency) {
     final converted = _converted(amount, currency);
     final formatted = _money(converted, currency);
-    return converted != null && currency != widget.setup.currency ? '≈ $formatted' : formatted;
+    return converted != null && currency != _primaryCurrency ? '≈ $formatted' : formatted;
   }
 
-  Widget _dualAmount(Decimal? amount, {bool bold = false, bool large = false}) {
+  Widget _dualAmount(Decimal? amount, {bool bold = false, bool large = false, Map<String, Decimal?>? listed}) {
     final secondary = _secondaryCurrency;
     Widget amountLine(String currency, {required bool secondaryLine}) {
       final fontSize = secondaryLine ? (large ? 22.0 : 11.0) : (large ? 54.0 : 14.0);
@@ -174,7 +174,8 @@ class _LiveCartPageState extends State<LiveCartPage> {
           fit: BoxFit.scaleDown,
           alignment: Alignment.centerRight,
           child: Text(
-            amount == null ? '—' : _displayPrice(amount, currency),
+            listed != null ? _money(listed[currency], currency) :
+                 amount == null ? '—' : _displayPrice(amount, currency),
             style: TextStyle(
               fontSize: fontSize,
               color: secondaryLine ? muted : (large ? green : null),
@@ -220,7 +221,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
       if (mounted && customer != null && customer.code.trim().isNotEmpty &&
           _recalledId == null && _customer.code == widget.setup.customer) {
         setState(() => _customer = customer);
-        _schedulePreview(immediate: true, silent: true);
+        _schedulePreview(immediate: true);
       }
     } catch (_) {
       // Default customer details may be unavailable; manual selection remains available.
@@ -240,7 +241,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
         _customer = selected;
         _customerQuery.clear();
       });
-      _schedulePreview(immediate: true, silent: true);
+      _schedulePreview(immediate: true);
     } finally {
       if (mounted) {
         setState(() => _busy = false);
@@ -279,26 +280,43 @@ class _LiveCartPageState extends State<LiveCartPage> {
       item.rate!.isFinite && item.rate! >= 0 &&
       item.currency == widget.setup.currency && item.uom.isNotEmpty;
 
-  Decimal _amount(LiveItem item, int qty) =>
-      Decimal.parse(item.rate.toString()) * Decimal.fromInt(qty);
+  Decimal? _listedAmount(LiveItem item, int qty, String currency) {
+    final rate = item.priceFor(currency);
+    return rate == null ? null : Decimal.parse(rate.toString()) * Decimal.fromInt(qty);
+  }
 
-  Decimal get _total => _cart.fold(
-    Decimal.zero, (sum, row) => sum + _amount(row.item, row.qty),
-  );
+  Map<String, Decimal?> _linePrices(LiveItem item, int qty, {bool unit = false}) {
+    final prices = <String, Decimal?>{
+      for (final currency in [_primaryCurrency, if (_secondaryCurrency != null) _secondaryCurrency!])
+        currency: _listedAmount(item, qty, currency),
+    };
+    final actual = _previewLines[(item.code, item.uom)];
+    if (actual != null) {
+      prices[_primaryCurrency] = unit ? actual.rate : actual.rate * Decimal.fromInt(qty);
+    }
+    return prices;
+  }
+
+  Decimal? get _total {
+    var total = Decimal.zero;
+    for (final row in _cart) {
+      final amount = _listedAmount(row.item, row.qty, _primaryCurrency);
+      if (amount == null) return null;
+      total += amount;
+    }
+    return total;
+  }
 
   Timer? _previewTimer;
   int _previewRevision = 0;
   ({Decimal subtotal, Decimal discount, Decimal tax, Decimal total})? _preview;
   String? _previewError;
   bool _previewLoading = false;
-  Decimal? _lastDiscount, _lastTax;
+  final _previewLines = <(String, String), ({Decimal rate})>{};
 
-  Decimal? get _displayDiscount => _cart.isEmpty ? Decimal.zero :
-      (_preview?.discount ?? (_previewLoading ? (_lastDiscount ?? Decimal.zero) : null));
-  Decimal? get _displayTax => _cart.isEmpty ? Decimal.zero :
-      (_preview?.tax ?? (_previewLoading ? (_lastTax ?? Decimal.zero) : null));
-  Decimal get _displayTotal => _preview?.total ??
-      (_total - (_displayDiscount ?? Decimal.zero) + (_displayTax ?? Decimal.zero));
+  Decimal? get _displayDiscount => _cart.isEmpty ? Decimal.zero : _preview?.discount;
+  Decimal? get _displayTax => _cart.isEmpty ? Decimal.zero : _preview?.tax;
+  Decimal? get _displayTotal => _preview?.total ?? _total;
 
   void _refreshTotals() {
     _schedulePreview(immediate: true);
@@ -306,20 +324,16 @@ class _LiveCartPageState extends State<LiveCartPage> {
     _restoreScanFocus();
   }
 
-  void _schedulePreview({bool immediate = false, bool silent = false}) {
+  void _schedulePreview({bool immediate = false}) {
     _previewTimer?.cancel();
     final revision = ++_previewRevision;
     if (!mounted) return;
     setState(() {
-      // Keep the previous display stable during a customer-only refresh.
-      // Cart changes and failed previews must still invalidate old totals.
-      if (!silent || _cart.isEmpty) {
-        _preview = null;
-      }
+      _preview = null;
+      _previewLines.clear();
       if (_cart.isEmpty) {
         _recalledId = null;
-        _lastDiscount = null;
-        _lastTax = null;
+        _previewLines.clear();
       }
       _previewError = null;
       _previewLoading = _cart.isNotEmpty;
@@ -340,8 +354,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
     if (customerCode.isEmpty) {
       setState(() {
         _preview = null;
-        _lastDiscount = null;
-        _lastTax = null;
+        _previewLines.clear();
         _previewLoading = false;
         _previewError = 'Select a customer (F6) before calculating totals';
       });
@@ -366,23 +379,41 @@ class _LiveCartPageState extends State<LiveCartPage> {
       if (data is! Map || data['currency'] != widget.setup.currency) {
         throw const FormatException('Invalid totals preview.');
       }
-      Decimal amount(String key) => Decimal.parse(data[key].toString());
+      final totals = data['invoice_totals'];
+      final lines = data['items'];
+      if (data['invoice_currency'] != _primaryCurrency || totals is! Map || lines is! List) {
+        throw const FormatException('Invoice currency or pricing response mismatch.');
+      }
+      final actualLines = <(String, String), ({Decimal rate})>{};
+      for (final row in lines) {
+        if (row is! Map) throw const FormatException('Invalid invoice item.');
+        final key = (row['item_code'].toString(), row['uom'].toString());
+        final rate = Decimal.parse(row['rate'].toString());
+        if (actualLines.containsKey(key)) {
+          throw const FormatException('Ambiguous invoice item pricing.');
+        }
+        actualLines[key] = (rate: rate);
+      }
+      if (_cart.any((row) => !actualLines.containsKey((row.item.code, row.item.uom)))) {
+        throw const FormatException('Missing invoice item pricing.');
+      }
+      Decimal amount(String key) => Decimal.parse(totals[key].toString());
       final subtotal = amount('subtotal');
       final discount = amount('discount');
       final tax = amount('additional_tax');
       final total = amount('grand_total');
       setState(() {
         _preview = (subtotal: subtotal, discount: discount, tax: tax, total: total);
-        _lastDiscount = discount;
-        _lastTax = tax;
+        _previewLines
+          ..clear()
+          ..addAll(actualLines);
         _previewLoading = false;
       });
     } catch (error) {
       if (!mounted || revision != _previewRevision) return;
       setState(() {
         _preview = null;
-        _lastDiscount = null;
-        _lastTax = null;
+        _previewLines.clear();
         _previewLoading = false;
         _previewError = 'Totals unavailable · check ERPNext preview API';
       });
@@ -499,9 +530,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
     setState(() {
       final index = _cart.indexWhere((row) =>
           row.item.code == item.code &&
-          row.item.uom == item.uom &&
-          row.item.rate == item.rate &&
-          row.item.currency == item.currency);
+          row.item.uom == item.uom);
       final qty = index < 0 ? 1 : _cart.removeAt(index).qty + 1;
       _cart.insert(0, (item: item, qty: qty));
       _page = 0;
@@ -542,7 +571,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
   bool _holdsReady = false;
   String? _recalledId;
   bool get _canHold => !_busy && _holdsReady && !_paymentChecking &&
-      !_hasPendingPayment && _cart.isNotEmpty;
+      !_hasPendingPayment && _cart.isNotEmpty && _displayTotal != null;
   bool get _canRecall => !_busy && _holdsReady && !_paymentChecking &&
       !_hasPendingPayment && _cart.isEmpty && _held.isNotEmpty;
 
@@ -569,6 +598,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
       final customer = _customer;
       final lines = List<HeldLine>.of(_cart);
       final total = _displayTotal;
+      if (total == null) return;
       final primary = _primaryCurrency;
       final secondary = _secondaryCurrency;
       final amount = _money(_converted(total, primary), primary);
@@ -592,7 +622,8 @@ class _LiveCartPageState extends State<LiveCartPage> {
           ? previous.number : await _holdService.nextNumber(now, _held);
       if (!mounted) return;
       final sale = HeldSale(id: id, created: now.toIso8601String(),
-        customer: customer, lines: lines, total: total.toString(), remark: remark, number: number);
+        customer: customer, lines: lines, total: total.toString(),
+        totalCurrency: primary, remark: remark, number: number);
       final next = [sale, ..._held.where((s) => s.id != id)];
       await _holdService.save(next);
       saved = true;
@@ -893,7 +924,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
           final rate = Decimal.parse(quote['usd_to_khr'].toString());
           final modes = quote['modes'];
           final modeDetails = quote['mode_details'];
-          if (!LiveExchange.supports(currency) || total <= Decimal.zero ||
+          if (currency != _primaryCurrency || !LiveExchange.supports(currency) || total <= Decimal.zero ||
               rate <= Decimal.zero || modes is! List || modes.isEmpty || modeDetails is! Map) {
             throw const FormatException('Invalid currency or tender setup.');
           }
@@ -1070,8 +1101,8 @@ class _LiveCartPageState extends State<LiveCartPage> {
                     Text('${row.qty}', style: const TextStyle(fontWeight: FontWeight.bold)),
                     IconButton(onPressed: _busy ? null : () => _quantity(i, row.qty + 1), icon: const Icon(Icons.add, size: 18)),
                   ])), 20, align: Alignment.center),
-                  _cell(_dualAmount(_amount(row.item, 1)), 15, align: Alignment.centerRight),
-                  _cell(_dualAmount(_amount(row.item, row.qty), bold: true), 16, align: Alignment.centerRight),
+                  _cell(_dualAmount(null, listed: _linePrices(row.item, 1, unit: true)), 15, align: Alignment.centerRight),
+                  _cell(_dualAmount(null, bold: true, listed: _linePrices(row.item, row.qty)), 16, align: Alignment.centerRight),
                   _cell(FittedBox(child: IconButton(onPressed: _busy ? null : () => _quantity(i, 0), icon: const Icon(Icons.close, color: red))), 5),
                 ]),
               ),

@@ -61,10 +61,10 @@ class _LiveRecallDialogState extends State<LiveRecallDialog> {
     ).format(double.parse(amount.toString()));
   }
 
-  Decimal? _convert(Decimal? amount, String currency) {
+  Decimal? _convert(Decimal? amount, String currency, String source) {
     if (amount == null) return null;
-    if (widget.currency == currency) return amount;
-    return widget.exchange?.convert(amount, widget.currency, currency);
+    if (source == currency) return amount;
+    return widget.exchange?.convert(amount, source, currency);
   }
 
   Decimal? _total(HeldSale sale) => Decimal.tryParse(sale.total);
@@ -167,7 +167,7 @@ class _LiveRecallDialogState extends State<LiveRecallDialog> {
             Row(children: [
               Expanded(child: Text('${sale.lines.length} lines · ${_qty(sale)} qty',
                 style: const TextStyle(fontSize: 12, color: muted))),
-              Text(_money(_convert(_total(sale), currency), currency),
+              Text(_money(_convert(_total(sale), currency, sale.totalCurrency.isEmpty ? widget.currency : sale.totalCurrency), currency),
                 style: const TextStyle(color: green, fontWeight: FontWeight.bold, fontSize: 15)),
             ]),
           ],
@@ -210,14 +210,14 @@ class _LiveRecallDialogState extends State<LiveRecallDialog> {
         separatorBuilder: (_, _) => const Divider(height: 1),
         itemBuilder: (_, i) {
           final line = sale.lines[i];
-          final rate = Decimal.tryParse(line.item.rate.toString());
+          final rate = Decimal.tryParse(line.item.priceFor(currency).toString());
           final amount = rate == null ? null : rate * Decimal.fromInt(line.qty);
           return Padding(padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
             child: Row(children: [
               Expanded(flex: 5, child: Text(line.item.name)),
               Expanded(flex: 2, child: Text(line.item.uom)),
               Expanded(child: Text('${line.qty}', textAlign: TextAlign.right)),
-              Expanded(flex: 3, child: Text(_money(_convert(amount, currency), currency), textAlign: TextAlign.right)),
+              Expanded(flex: 3, child: Text(_money(amount, currency), textAlign: TextAlign.right)),
             ]));
         },
       )),
@@ -229,10 +229,10 @@ class _LiveRecallDialogState extends State<LiveRecallDialog> {
           const Text('Estimated Total', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
         ])),
         Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-          FittedBox(fit: BoxFit.scaleDown, child: Text(_money(_convert(_total(sale), currency), currency),
+          FittedBox(fit: BoxFit.scaleDown, child: Text(_money(_convert(_total(sale), currency, sale.totalCurrency.isEmpty ? widget.currency : sale.totalCurrency), currency),
             style: const TextStyle(fontSize: 23, color: green, fontWeight: FontWeight.bold))),
           if (secondary != null)
-            Text(_money(_convert(_total(sale), secondary), secondary), textAlign: TextAlign.right,
+            Text(_money(_convert(_total(sale), secondary, sale.totalCurrency.isEmpty ? widget.currency : sale.totalCurrency), secondary), textAlign: TextAlign.right,
               style: const TextStyle(color: muted, fontSize: 12)),
         ])),
       ]),

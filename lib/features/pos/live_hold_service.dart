@@ -10,18 +10,18 @@ typedef HeldLine = ({LiveItem item, int qty});
 
 class HeldSale {
   HeldSale({required this.id, required this.created, required this.customer,
-    required this.lines, required this.total, this.remark = '', this.number = ''});
-  final String id, created, total, remark, number;
+    required this.lines, required this.total, this.remark = '', this.number = '', this.totalCurrency = ''});
+  final String id, created, total, remark, number, totalCurrency;
   String get displayNumber => number.isNotEmpty ? number :
       'HOLD-${id.substring(0, id.length < 8 ? id.length : 8).toUpperCase()}';
 
   HeldSale withNumber(String value) => HeldSale(id: id, created: created,
-    customer: customer, lines: lines, total: total, remark: remark, number: value);
+    customer: customer, lines: lines, total: total, remark: remark, number: value, totalCurrency: totalCurrency);
   final Customer customer;
   final List<HeldLine> lines;
 
   Map<String, dynamic> toMap() => {
-    'id': id, 'created': created, 'total': total, 'remark': remark, 'number': number,
+    'id': id, 'created': created, 'total': total, 'total_currency': totalCurrency, 'remark': remark, 'number': number,
     'customer': {
       'code': customer.code, 'name': customer.name, 'phone': customer.phone,
       'currency': customer.currency, 'group': customer.group, 'qr': customer.qr,
@@ -50,6 +50,7 @@ class HeldSale {
     if (lines.isEmpty) throw const FormatException('Empty held sale');
     return HeldSale(id: data['id'] as String, created: data['created'] as String,
       total: data['total'] as String, lines: lines,
+      totalCurrency: data['total_currency']?.toString() ?? '',
       remark: data['remark'] is String ? data['remark'] as String : '',
       number: data['number'] is String ? data['number'] as String : '',
       customer: Customer(c['code'] as String, c['name'] as String,
