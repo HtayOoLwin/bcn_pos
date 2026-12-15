@@ -1375,7 +1375,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
       child: Focus(
         child: Scaffold(body: Column(children: [
           PosHeader(customer: _customer, onCustomer: _busy ? null : _chooseCustomer, branch: setup.profile,
-            operatorLabel: '● Shift Open', username: widget.session.user,
+            operatorLabel: '● Shift Open', username: widget.session.fullName,
              priceListLabel: '${setup.priceLists[_primaryCurrency] ?? setup.priceList} · $_primaryCurrency',
             showCloseShift: true, showExit: true,
             onExit: _busy ? null : _exit, exitLabel: 'Sign Out',
