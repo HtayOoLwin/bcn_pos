@@ -76,6 +76,7 @@ class _ShiftDialogState extends State<ShiftDialog> {
   Map<String, dynamic>? _summary;
   bool _busy = false;
   bool _submitting = false;
+  bool _closeAttempted = false;
   String? _error;
   String? _status;
   String? _closingName;
@@ -163,6 +164,7 @@ class _ShiftDialogState extends State<ShiftDialog> {
         _status = null;
         _closingName = null;
         _uncertain = false;
+        _closeAttempted = false;
       });
     } catch (error) {
       if (mounted) {
@@ -178,6 +180,13 @@ class _ShiftDialogState extends State<ShiftDialog> {
 
   Future<void> _submit() async {
     if (_busy || _uncertain || (!widget.opening && _summary == null)) return;
+    if (!widget.opening) {
+      setState(() {
+        _closeAttempted = true;
+        _error = null;
+      });
+      if (!_closingMatches) return;
+    }
     final amounts = <String, double>{};
     for (final entry in _inputs.entries) {
       final amount = _parseAmount(entry.value.text);
@@ -188,10 +197,6 @@ class _ShiftDialogState extends State<ShiftDialog> {
       amounts[entry.key] = amount;
     }
     if (!widget.opening) {
-      if (!_closingMatches) {
-        setState(() => _error = 'Actual amounts must match expected amounts for every payment method.');
-        return;
-      }
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
@@ -554,7 +559,7 @@ class _ShiftDialogState extends State<ShiftDialog> {
                   ]),
                   const SizedBox(height: 4),
                   _paymentTable(),
-                  if (!widget.opening) ...[
+                  if (!widget.opening && (_uncertain || _error != null || (_closeAttempted && !_closingMatches))) ...[
                     const SizedBox(height: 10),
                     _closingNotice(),
                   ],
@@ -597,7 +602,7 @@ class _ShiftDialogState extends State<ShiftDialog> {
                 const SizedBox(width: 8),
                 FilledButton.icon(
                   style: FilledButton.styleFrom(backgroundColor: _accent, foregroundColor: Colors.white),
-                  onPressed: _busy || _uncertain || (!widget.opening && !_closingMatches) ? null : _submit,
+                  onPressed: _busy || _uncertain || (!widget.opening && _summary == null) ? null : _submit,
                   icon: !widget.opening && _submitting
                     ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
                     : Icon(widget.opening ? Icons.login : Icons.lock_outline, size: 18),
