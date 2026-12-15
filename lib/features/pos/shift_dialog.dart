@@ -41,10 +41,22 @@ Future<Map<String, dynamic>> shiftRequest(
       } catch (_) {
         // Fall back to HTTP status.
       }
-      if (message != null) throw FormatException(message);
+      if (message != null) {
+        if (action == 'close' && error.response?.statusCode == 417 &&
+            (message.startsWith('Closing amount must match expected amount for ') ||
+             message.startsWith('Invalid counted currency precision: '))) {
+          throw ShiftCountException(message);
+        }
+        throw FormatException(message);
+      }
     }
     throw FormatException('Shift request failed (HTTP ${error.response?.statusCode ?? "network"}). Check ERPNext before retrying.');
   }
+}
+
+// Only explicit pre-submit validation failures are safe to edit and retry.
+class ShiftCountException extends FormatException {
+  const ShiftCountException(super.message);
 }
 
 class ShiftDialog extends StatefulWidget {
@@ -121,7 +133,7 @@ class _ShiftDialogState extends State<ShiftDialog> {
         setState(() {
           _status = result['status']?.toString() ?? 'Unknown';
           _closingName = result['name']?.toString();
-          _summary = null;
+          _uncertain = true;
         });
         return;
       }
@@ -133,6 +145,7 @@ class _ShiftDialogState extends State<ShiftDialog> {
         throw const FormatException('Closing currency does not match POS Profile.');
       }
       final rows = payments.map((row) => Map<String, dynamic>.from(row as Map)).toList();
+      final previousCounts = {for (final entry in _inputs.entries) entry.key: entry.value.text};
       final previousInputs = _inputs.values.toList();
       _inputs.clear();
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -141,7 +154,8 @@ class _ShiftDialogState extends State<ShiftDialog> {
         }
       });
       for (final row in rows) {
-        _inputs[row['mode_of_payment'].toString()] = TextEditingController();
+        final mode = row['mode_of_payment'].toString();
+        _inputs[mode] = TextEditingController(text: previousCounts[mode] ?? '');
       }
       setState(() {
         _rows = rows;
@@ -151,7 +165,10 @@ class _ShiftDialogState extends State<ShiftDialog> {
         _uncertain = false;
       });
     } catch (error) {
-      if (mounted) setState(() => _error = _describe(error));
+      if (mounted) setState(() {
+        _error = _describe(error);
+        _uncertain = true;
+      });
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -199,15 +216,13 @@ class _ShiftDialogState extends State<ShiftDialog> {
       setState(() {
         _status = result['status']?.toString() ?? 'Unknown';
         _closingName = result['name']?.toString();
-        _summary = null;
         _uncertain = true;
       });
     } catch (error) {
       if (mounted) {
         setState(() {
           _error = _describe(error);
-          _uncertain = true;
-          if (!widget.opening) _summary = null;
+          _uncertain = error is! ShiftCountException;
         });
       }
     } finally {
@@ -265,12 +280,18 @@ class _ShiftDialogState extends State<ShiftDialog> {
 
   bool _matched(String mode) => _difference(mode) == Decimal.zero;
 
+  bool _hasDifference(String mode) {
+    final difference = _difference(mode);
+    return difference != null && difference != Decimal.zero;
+  }
+
   Widget _amountField(TextEditingController input, String mode) => Focus(
     onFocusChange: (focused) {
       if (!focused && mounted && identical(_inputs[mode], input)) {
         final value = _parseAmount(input.text);
         if (value != null && value.isFinite && value >= 0 && value <= 1000000000000) {
           input.text = _number.format(value);
+          setState(() {});
         }
       }
     },
@@ -290,17 +311,22 @@ class _ShiftDialogState extends State<ShiftDialog> {
         hintText: widget.opening ? '0.00' : 'Enter amount',
         hintStyle: widget.opening ? null : const TextStyle(color: muted, fontSize: 11),
         suffixIcon: widget.opening ? null : Icon(
-          _matched(mode) ? Icons.check_circle : Icons.circle_outlined,
-          size: 15, color: _matched(mode) ? green : const Color(0xffd97706)),
+          _matched(mode) ? Icons.check_circle : _hasDifference(mode) ? Icons.error_outline : Icons.circle_outlined,
+          size: 15, color: _matched(mode) ? green : _hasDifference(mode) ? red : const Color(0xffd97706)),
         suffixIconConstraints: const BoxConstraints(minWidth: 24, minHeight: 24),
         isDense: true,
         contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
         border: OutlineInputBorder(borderRadius: BorderRadius.circular(5)),
+        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(5),
+          borderSide: BorderSide(color: _hasDifference(mode) ? red : line)),
+        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(5),
+          borderSide: BorderSide(color: _hasDifference(mode) ? red : green, width: 1.5)),
         filled: true,
         fillColor: widget.opening ? Colors.white : _matched(mode)
-          ? const Color(0xffeaf6ef) : const Color(0xfffff4df),
+          ? const Color(0xffeaf6ef) : _hasDifference(mode)
+          ? const Color(0xfffff1f2) : const Color(0xfffff4df),
       ),
-      onChanged: (_) => setState(() {}),
+      onChanged: (_) => setState(() { if (!_uncertain) _error = null; }),
     ),
   );
 
@@ -423,6 +449,60 @@ class _ShiftDialogState extends State<ShiftDialog> {
     ],
   );
 
+  Widget _notice(String title, List<String> messages, {bool success = false}) {
+    final color = success ? green : red;
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: success ? const Color(0xffeaf6ef) : const Color(0xfffff1f2),
+        border: Border.all(color: color.withValues(alpha: 0.25)),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Icon(success ? Icons.check_circle_outline : Icons.error_outline, color: color, size: 22),
+        const SizedBox(width: 10),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(title, style: TextStyle(color: color, fontWeight: FontWeight.bold)),
+          for (final message in messages)
+            Padding(padding: const EdgeInsets.only(top: 4),
+              child: Text(message, style: const TextStyle(fontSize: 12))),
+        ])),
+      ]),
+    );
+  }
+
+  Widget _closingNotice() {
+    if (_uncertain) {
+      return _notice('Verify shift status', [
+        if (_error != null) _error!,
+        'Refresh before retrying. Your counted amounts are retained.',
+      ]);
+    }
+    if (_error != null) {
+      return _notice('Unable to close shift', [_error!, 'Verify the counted amounts and try again.']);
+    }
+    if (_closingMatches) {
+      return _notice('All payment amounts matched', ['Ready to close the shift.'], success: true);
+    }
+    final messages = <String>[];
+    for (final mode in _inputs.keys) {
+      final difference = _difference(mode);
+      if (difference == null) {
+        messages.add('Enter a valid actual amount for $mode.');
+      } else if (difference != Decimal.zero) {
+        final row = _rows.firstWhere((row) => row['mode_of_payment'] == mode);
+        final currency = row['currency']?.toString() ?? widget.setup.currency;
+        final shortage = difference < Decimal.zero;
+        final absolute = shortage ? -difference : difference;
+        messages.add('$mode: ${shortage ? "Shortage" : "Excess"} of ${_salesMoney(absolute, currency)}.');
+      }
+    }
+    return _notice('Unable to close shift', [
+      ...messages,
+      'Actual must match Expected for every payment method.',
+    ]);
+  }
+
   @override
   Widget build(BuildContext context) {
     final screen = MediaQuery.sizeOf(context);
@@ -472,10 +552,9 @@ class _ShiftDialogState extends State<ShiftDialog> {
                   ]),
                   const SizedBox(height: 4),
                   _paymentTable(),
-                  if (!widget.opening && !_closingMatches) ...[
-                    const SizedBox(height: 8),
-                    const Text('Actual must match Expected for every payment method to close the shift.',
-                      style: TextStyle(color: red, fontSize: 12)),
+                  if (!widget.opening) ...[
+                    const SizedBox(height: 10),
+                    _closingNotice(),
                   ],
                 ],
                 if (_busy && widget.opening) ...[
@@ -488,9 +567,10 @@ class _ShiftDialogState extends State<ShiftDialog> {
                   const Text('Refresh status. Resolve Draft, Failed or stuck Queued entries in ERPNext.',
                     style: TextStyle(color: muted, fontSize: 12)),
                 ],
-                if (_error != null) ...[
+                if (_error != null && (widget.opening || _summary == null)) ...[
                   const SizedBox(height: 8),
-                  Text(_error!, style: const TextStyle(color: red)),
+                  _notice('Unable to complete request', [_error!,
+                    if (_uncertain) 'Check ERPNext or refresh before retrying.']),
                 ],
                 if (_uncertain && widget.opening)
                   const Text('Check Opening Entry in ERPNext and sign in again before retrying.',
