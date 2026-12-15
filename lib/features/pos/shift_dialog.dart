@@ -601,6 +601,7 @@ class _ShiftDialogState extends State<ShiftDialog> {
                   TextButton(onPressed: _busy ? null : () => Navigator.pop(context, false), child: const Text('Cancel')),
                 const SizedBox(width: 8),
                 FilledButton.icon(
+                  autofocus: widget.opening,
                   style: FilledButton.styleFrom(backgroundColor: _accent, foregroundColor: Colors.white),
                   onPressed: _busy || _uncertain || (!widget.opening && _summary == null) ? null : _submit,
                   icon: !widget.opening && _submitting
