@@ -184,10 +184,16 @@ class _LiveCartPageState extends State<LiveCartPage> {
     return '—';
   }
 
-  Widget _dualAmount(Decimal? amount, {bool bold = false, bool large = false, Map<String, Decimal?>? listed}) {
+  Widget _dualAmount(Decimal? amount, {bool bold = false, bool large = false,
+      Map<String, Decimal?>? listed, bool fixedOrder = false}) {
     final secondary = _secondaryCurrency;
+    final fixed = fixedOrder && secondary != null;
+    final currencies = fixed ? ['USD', 'KHR'] : [_primaryCurrency, ?secondary];
     Widget amountLine(String currency, {required bool secondaryLine}) {
-      final fontSize = secondaryLine ? (large ? 22.0 : 11.0) : (large ? 54.0 : 14.0);
+      // In the summary, both currency rows keep their height and position.
+      // Selection changes emphasis only, not typography or layout.
+      final fontSize = fixed ? (large ? 36.0 : 14.0)
+          : secondaryLine ? (large ? 22.0 : 11.0) : (large ? 54.0 : 14.0);
       return SizedBox(
         height: fontSize * 1.4,
         child: FittedBox(
@@ -210,8 +216,8 @@ class _LiveCartPageState extends State<LiveCartPage> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
-        amountLine(_primaryCurrency, secondaryLine: false),
-        if (secondary != null) amountLine(secondary, secondaryLine: true),
+        for (final currency in currencies)
+          amountLine(currency, secondaryLine: currency != _primaryCurrency),
       ],
     );
   }
@@ -1244,6 +1250,16 @@ class _LiveCartPageState extends State<LiveCartPage> {
     ]));
   }
 
+  Widget _summaryStatus(String message, {bool error = false}) => SizedBox(
+    height: 18,
+    child: Tooltip(
+      message: message,
+      child: Text(message, maxLines: 1, overflow: TextOverflow.ellipsis,
+        textAlign: TextAlign.right,
+        style: TextStyle(color: error ? red : muted, fontSize: 11)),
+    ),
+  );
+
   Widget _summary() => Panel(
     child: LayoutBuilder(
       builder: (context, constraints) {
@@ -1281,7 +1297,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
                             child: Row(children: [
                               const Text('Subtotal', style: TextStyle(color: muted)),
                               const SizedBox(width: 8),
-                              Expanded(child: Align(alignment: Alignment.centerRight, child: _dualAmount(null, bold: true, listed: _summaryPrices(_subtotalFor)))),
+                              Expanded(child: Align(alignment: Alignment.centerRight, child: _dualAmount(null, bold: true, fixedOrder: true, listed: _summaryPrices(_subtotalFor)))),
                             ]),
                           ),
                           for (final entry in [('Discount', false), ('Additional Tax', true)])
@@ -1291,25 +1307,27 @@ class _LiveCartPageState extends State<LiveCartPage> {
                                 Text(entry.$1, style: const TextStyle(color: muted)),
                                 const SizedBox(width: 8),
                                 Expanded(child: Align(alignment: Alignment.centerRight,
-                                  child: _dualAmount(null, bold: true, listed: _summaryPrices((currency) => _adjustmentFor(currency, tax: entry.$2))))),
+                                  child: _dualAmount(null, bold: true, fixedOrder: true, listed: _summaryPrices((currency) => _adjustmentFor(currency, tax: entry.$2))))),
                               ]),
                             ),
                           const Divider(height: 16),
-                          Text('ESTIMATED TOTAL · $_primaryCurrency', style: const TextStyle(color: muted)),
-                          Align(alignment: Alignment.centerRight, child: _dualAmount(null, large: true, listed: _summaryPrices(_totalFor))),
-                          if (_previewLoading || _comparisonLoading)
-                            const Text('Updating totals…', style: TextStyle(color: muted, fontSize: 11)),
-                          if (_comparisonError != null)
-                            Text(_comparisonError!, style: const TextStyle(color: muted, fontSize: 11)),
-                          if (_secondaryPreview != null)
-                            Text('Comparison: $_comparisonCustomer', style: const TextStyle(color: muted, fontSize: 11)),
-                          if (_previewError != null) Text(_previewError!, style: const TextStyle(color: red, fontSize: 12)),
-                          if (_exchange != null)
-                            Text('1 USD = ${_money(_exchange!.usdToKhr, "KHR")}',
-                              textAlign: TextAlign.right,
-                              style: const TextStyle(color: muted, fontSize: 12)),
-                          if (_exchangeError != null)
-                            Text(_exchangeError!, style: const TextStyle(color: red, fontSize: 12)),
+                          Text('ESTIMATED TOTAL · $_primaryCurrency',
+                            maxLines: 1, overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(color: muted)),
+                          Align(alignment: Alignment.centerRight, child: _dualAmount(null, large: true, fixedOrder: true, listed: _summaryPrices(_totalFor))),
+                          // Reserve status space even when requests finish, so
+                          // the outer FittedBox never rescales the summary.
+                          _summaryStatus(
+                            _previewError ?? _comparisonError ??
+                                (_previewLoading || _comparisonLoading
+                                    ? 'Updating totals…' : ''),
+                            error: _previewError != null,
+                          ),
+                          _summaryStatus(
+                            _exchangeError ?? (_exchange == null ? '' :
+                                '1 USD = ${_money(_exchange!.usdToKhr, "KHR")}'),
+                            error: _exchangeError != null,
+                          ),
                         ],
                       ),
                     ),
