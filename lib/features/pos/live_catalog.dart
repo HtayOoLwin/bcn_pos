@@ -165,14 +165,16 @@ class LiveCatalog {
     final items = rows.whereType<Map>().map(LiveItem.fromMap)
         .where((item) => item.code.isNotEmpty).toList();
     // Use the synced catalog when available; never infer another list's price.
-    return items.map((item) {
-      final matches = local.lookup(item.code).where((row) =>
-          row['item_code'] == item.code && row['uom'] == item.uom).toList();
-      if (matches.length != 1) return item;
-      return LiveItem(code: item.code, name: item.name, uom: item.uom,
-        rate: item.rate, currency: item.currency, stock: item.stock,
-        barcode: item.barcode, prices: LiveItem.parsePrices(matches.single['prices']));
-    }).toList();
+    return items.map(withLocalPrices).toList();
+  }
+
+  LiveItem withLocalPrices(LiveItem item) {
+    final matches = local.lookup(item.code).where((row) =>
+        row['item_code'] == item.code && row['uom'] == item.uom).toList();
+    if (matches.length != 1) return item;
+    return LiveItem(code: item.code, name: item.name, uom: item.uom,
+      rate: item.rate, currency: item.currency, stock: item.stock,
+      barcode: item.barcode, prices: LiveItem.parsePrices(matches.single['prices']));
   }
 
   Future<List<LiveItem>> suggestions(String term) async {

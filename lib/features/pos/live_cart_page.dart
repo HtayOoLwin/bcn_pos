@@ -64,6 +64,14 @@ class _LiveCartPageState extends State<LiveCartPage> {
         if (mounted) setState(() => _syncLabel = 'Syncing $count items');
       }, force: force);
       _catalog.clearExactCache();
+      if (mounted) {
+        setState(() {
+          for (var i = 0; i < _cart.length; i++) {
+            final row = _cart[i];
+            _cart[i] = (item: _catalog.withLocalPrices(row.item), qty: row.qty);
+          }
+        });
+      }
       if (kDebugMode) debugPrint('POS_SCAN catalog_ready=${_catalog.local.ready} prepare_ms=${watch.elapsedMilliseconds}');
       if (mounted) setState(() => _syncLabel = _catalog.local.ready ? 'Local catalog ready' : 'Online search');
     } catch (_) {
@@ -290,6 +298,11 @@ class _LiveCartPageState extends State<LiveCartPage> {
       for (final currency in [_primaryCurrency, ?_secondaryCurrency])
         currency: _listedAmount(item, qty, currency),
     };
+    final other = _secondaryCurrency;
+    final alternate = _secondaryLines[(item.code, item.uom)];
+    if (other != null && alternate != null) {
+      prices[other] = alternate * Decimal.fromInt(qty);
+    }
     final actual = _previewLines[(item.code, item.uom)];
     if (actual != null) {
       prices[_primaryCurrency] = unit ? actual.rate : actual.rate * Decimal.fromInt(qty);
@@ -313,6 +326,60 @@ class _LiveCartPageState extends State<LiveCartPage> {
   String? _previewError;
   bool _previewLoading = false;
   final _previewLines = <(String, String), ({Decimal rate})>{};
+  final _secondaryLines = <(String, String), Decimal>{};
+  ({Decimal subtotal, Decimal discount, Decimal tax, Decimal total})? _secondaryPreview;
+
+  String? get _comparisonCustomer {
+    final code = _customer.code.trim().toLowerCase();
+    final other = _secondaryCurrency;
+    if (other == null || !widget.setup.priceLists.containsKey(other)) return null;
+    if (code != 'walk in usd' && code != 'walk in khr') return null;
+    return 'Walk In $other';
+  }
+
+  Map<String, Decimal?>? _summaryPrices(Decimal? primary, Decimal? secondary) {
+    final other = _secondaryCurrency;
+    if (other == null || secondary == null) return null;
+    return {_primaryCurrency: primary, other: secondary};
+  }
+
+  Future<void> _loadSecondaryPreview(int revision, String customer, String currency, String items) async {
+    try {
+      final response = await widget.session.client.post<Map<String, dynamic>>(
+        'api/method/bcn_pos_preview_totals',
+        data: {'pos_profile': widget.setup.profile, 'customer': customer, 'items': items},
+        options: Options(contentType: Headers.jsonContentType),
+      );
+      if (!mounted || revision != _previewRevision) return;
+      final data = response.data?['message'];
+      if (data is! Map || data['invoice_currency'] != currency ||
+          data['selling_price_list'] != widget.setup.priceLists[currency] ||
+          data['invoice_totals'] is! Map || data['items'] is! List) {
+        throw const FormatException('Invalid comparison pricing response.');
+      }
+      final totals = data['invoice_totals'] as Map;
+      final lines = <(String, String), Decimal>{};
+      for (final raw in data['items'] as List) {
+        if (raw is! Map) throw const FormatException('Invalid comparison item.');
+        final key = (raw['item_code'].toString(), raw['uom'].toString());
+        if (lines.containsKey(key)) throw const FormatException('Ambiguous comparison price.');
+        lines[key] = Decimal.parse(raw['rate'].toString());
+      }
+      if (_cart.any((row) => !lines.containsKey((row.item.code, row.item.uom)))) {
+        throw const FormatException('Missing comparison price.');
+      }
+      Decimal amount(String key) => Decimal.parse(totals[key].toString());
+      final preview = (subtotal: amount('subtotal'), discount: amount('discount'),
+        tax: amount('additional_tax'), total: amount('grand_total'));
+      setState(() {
+        _secondaryPreview = preview;
+        _secondaryLines..clear()..addAll(lines);
+      });
+    } catch (error) {
+      // A comparison must never prevent checkout in the selected currency.
+      debugPrint('POS comparison preview: $error');
+    }
+  }
 
   Decimal? get _displayDiscount => _cart.isEmpty ? Decimal.zero : _preview?.discount;
   Decimal? get _displayTax => _cart.isEmpty ? Decimal.zero : _preview?.tax;
@@ -331,6 +398,8 @@ class _LiveCartPageState extends State<LiveCartPage> {
     setState(() {
       _preview = null;
       _previewLines.clear();
+      _secondaryPreview = null;
+      _secondaryLines.clear();
       if (_cart.isEmpty) {
         _recalledId = null;
         _previewLines.clear();
@@ -360,17 +429,21 @@ class _LiveCartPageState extends State<LiveCartPage> {
       });
       return;
     }
+    final items = jsonEncode(_cart.map((row) => {
+      'item_code': row.item.code, 'uom': row.item.uom, 'qty': row.qty,
+    }).toList());
+    final comparison = _comparisonCustomer;
+    final other = _secondaryCurrency;
+    if (comparison != null && other != null) {
+      unawaited(_loadSecondaryPreview(revision, comparison, other, items));
+    }
     try {
       final response = await widget.session.client.post<Map<String, dynamic>>(
         'api/method/bcn_pos_preview_totals',
         data: {
           'pos_profile': widget.setup.profile,
           'customer': customerCode,
-          'items': jsonEncode(_cart.map((row) => {
-            'item_code': row.item.code,
-            'uom': row.item.uom,
-            'qty': row.qty,
-          }).toList()),
+          'items': items,
         },
         options: Options(contentType: Headers.jsonContentType),
       );
@@ -1159,22 +1232,24 @@ class _LiveCartPageState extends State<LiveCartPage> {
                             child: Row(children: [
                               const Text('Subtotal', style: TextStyle(color: muted)),
                               const SizedBox(width: 8),
-                              Expanded(child: Align(alignment: Alignment.centerRight, child: _dualAmount(_preview?.subtotal ?? _total, bold: true))),
+                              Expanded(child: Align(alignment: Alignment.centerRight, child: _dualAmount(_preview?.subtotal ?? _total, bold: true, listed: _summaryPrices(_preview?.subtotal ?? _total, _secondaryPreview?.subtotal)))),
                             ]),
                           ),
-                          for (final entry in [('Discount', _displayDiscount), ('Additional Tax', _displayTax)])
+                          for (final entry in [('Discount', _displayDiscount, _secondaryPreview?.discount), ('Additional Tax', _displayTax, _secondaryPreview?.tax)])
                             Padding(
                               padding: const EdgeInsets.symmetric(vertical: 4),
                               child: Row(children: [
                                 Text(entry.$1, style: const TextStyle(color: muted)),
                                 const SizedBox(width: 8),
                                 Expanded(child: Align(alignment: Alignment.centerRight,
-                                  child: _dualAmount(_cart.isEmpty ? Decimal.zero : entry.$2, bold: true))),
+                                  child: _dualAmount(_cart.isEmpty ? Decimal.zero : entry.$2, bold: true, listed: _summaryPrices(entry.$2, entry.$3)))),
                               ]),
                             ),
                           const Divider(height: 16),
                           Text('ESTIMATED TOTAL · $_primaryCurrency', style: const TextStyle(color: muted)),
-                          Align(alignment: Alignment.centerRight, child: _dualAmount(_displayTotal, large: true)),
+                          Align(alignment: Alignment.centerRight, child: _dualAmount(_displayTotal, large: true, listed: _summaryPrices(_displayTotal, _secondaryPreview?.total))),
+                          if (_secondaryPreview != null)
+                            Text('Comparison: $_comparisonCustomer', style: const TextStyle(color: muted, fontSize: 11)),
                           if (_previewError != null) Text(_previewError!, style: const TextStyle(color: red, fontSize: 12)),
                           if (_exchange != null)
                             Text('1 USD = ${_money(_exchange!.usdToKhr, "KHR")}',
