@@ -591,10 +591,6 @@ class _ShiftDialogState extends State<ShiftDialog> {
                     _closingNotice(),
                   ],
                 ],
-                if (_busy && widget.opening) ...[
-                  const SizedBox(height: 8),
-                  const LinearProgressIndicator(),
-                ],
                 if (_status != null) ...[
                   const SizedBox(height: 8),
                   Text('Status: ${_status!}${_closingName == null ? "" : " · ${_closingName!}"}'),
@@ -642,10 +638,12 @@ class _ShiftDialogState extends State<ShiftDialog> {
                     }),
                   ),
                   onPressed: _busy || _uncertain || (!widget.opening && _summary == null) ? null : _submit,
-                  icon: !widget.opening && _submitting
-                    ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                  icon: _submitting
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
                     : Icon(widget.opening ? Icons.login : Icons.lock_outline, size: 18),
-                  label: Text(widget.opening ? 'Open Shift' : _submitting ? 'Closing...' : 'Close Shift'),
+                  label: Text(widget.opening
+                    ? (_submitting ? 'Opening...' : 'Open Shift')
+                    : (_submitting ? 'Closing...' : 'Close Shift')),
                 ),
               ]),
             ),
