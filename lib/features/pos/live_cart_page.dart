@@ -1411,6 +1411,11 @@ class _LiveCartPageState extends State<LiveCartPage> {
             operatorLabel: '● Shift Open', username: widget.session.fullName,
              priceListLabel: '${setup.priceLists[_primaryCurrency] ?? setup.priceList} · $_primaryCurrency',
             showCloseShift: true, showExit: true,
+            showPrinterSettings: true,
+            onPrinterSettings: _busy ? null : () async {
+              await showPrinterSettings(context);
+              if (mounted) _restoreScanFocus();
+            },
             onExit: _busy ? null : _exit, exitLabel: 'Sign Out',
             onCloseShift: _busy ? null : _closeShift),
           Expanded(child: Padding(
@@ -1429,10 +1434,6 @@ class _LiveCartPageState extends State<LiveCartPage> {
                 if (_syncing) const SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2)),
                 const SizedBox(width: 6),
                 Expanded(child: Text(_syncLabel, style: const TextStyle(color: muted, fontSize: 12))),
-                TextButton.icon(onPressed: _busy ? null : () async {
-                  await showPrinterSettings(context);
-                  if (mounted) _restoreScanFocus();
-                }, icon: const Icon(Icons.print, size: 16), label: const Text('Printer Settings')),
                 TextButton(onPressed: _syncing ? null : () => _syncCatalog(force: true), child: const Text('Sync items')),
               ]),
               const SizedBox(height: 10),
