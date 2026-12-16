@@ -269,12 +269,10 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                       r >= 0x1040 && r <= 0x1049 ? r - 0x1040 + 48 :
                       r >= 0x17e0 && r <= 0x17e9 ? r - 0x17e0 + 48 : r));
                     var raw = text.replaceAll(',', '');
-                    var cursor = newValue.selection.extentOffset;
-                    if (cursor < 0) cursor = text.length;
-                    var logical = text.substring(0, cursor.clamp(0, text.length).toInt())
-                        .replaceAll(',', '').length;
-                    // Backspace over a grouping comma should delete the digit
-                    // before it instead of immediately reinserting the comma.
+                    final cursor = newValue.selection.extentOffset < 0
+                        ? text.length
+                        : newValue.selection.extentOffset.clamp(0, text.length).toInt();
+                    var logical = text.substring(0, cursor).replaceAll(',', '').length;
                     if (oldValue.selection.isCollapsed &&
                         newValue.selection.isCollapsed &&
                         oldValue.text.length == text.length + 1 &&
@@ -285,8 +283,8 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                       logical--;
                     }
                     final valid = activeCurrency == 'KHR'
-                      ? RegExp(r'^\d{0,12}$').hasMatch(raw)
-                      : RegExp(r'^\d{0,12}(\.\d{0,2})?$').hasMatch(raw);
+                        ? RegExp(r'^\d{0,12}$').hasMatch(raw)
+                        : RegExp(r'^\d{0,12}(\.\d{0,2})?$').hasMatch(raw);
                     if (!valid) return oldValue;
                     final formatted = _groupAmount(raw);
                     var offset = 0;
@@ -299,164 +297,6 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                       text: formatted,
                       selection: TextSelection.collapsed(offset: offset),
                     );
-                  }),
-                ],
-                decoration: InputDecoration(
-                  labelText: 'Received ($activeCurrency)',
-                  hintText: '0',
-                  prefixText: activeCurrency == 'USD' ? r'$ ' : activeCurrency == 'KHR' ? '៛ ' : '',
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                  errorText: _amount(_selectedMode) == null ? 'Invalid amount' : null,
-                ),
-                style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
-                onChanged: (_) => setState(() {}),
-                onSubmitted: (_) => complete(),
-              ),
-              const SizedBox(height: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                decoration: BoxDecoration(
-                  color: invalid || short ? const Color(0xfffff2f2) : const Color(0xffeaf6ef),
-                  borderRadius: BorderRadius.circular(6)),
-                child: Row(children: [
-                  Expanded(child: Text(invalid ? 'Invalid amount' : short ? 'Balance' : 'Change',
-                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: statusColor))),
-                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                    FittedBox(fit: BoxFit.scaleDown, child: Text(_money(statusAmount, statusCurrency),
-                      style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold, color: statusColor))),
-                    if (other != null)
-                      Text(_money(statusAmount == null ? null : _convert(statusAmount, statusCurrency, statusOther), statusOther),
-                        style: TextStyle(fontSize: 12, color: statusColor)),
-                  ])),
-                ]),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: _remark, maxLength: 500, maxLines: 1,
-                decoration: const InputDecoration(hintText: 'Remark (optional)', counterText: '',
-                  contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8)),
-                style: const TextStyle(fontSize: 13),
-              ),
-              const SizedBox(height: 8),
-              SizedBox(height: 38, child: FilledButton(
-                onPressed: canComplete ? complete : null,
-                child: const Text('Complete & Print', style: TextStyle(fontWeight: FontWeight.w600)),
-              )),
-            ]),
-          )),
-        ]),
-      ),
-    );
-  }
-}
-).hasMatch(ungrouped)
-                      : RegExp(r'^\d{0,12}(\.\d{0,2})?$').hasMatch(text);
-                    return valid ? newValue.copyWith(text: text, composing: TextRange.empty) : oldValue;
-                  }),
-                ],
-                decoration: InputDecoration(
-                  labelText: 'Received ($activeCurrency)',
-                  hintText: '0',
-                  prefixText: activeCurrency == 'USD' ? r'$ ' : activeCurrency == 'KHR' ? '៛ ' : '',
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                  errorText: _amount(_selectedMode) == null ? 'Invalid amount' : null,
-                ),
-                style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
-                onChanged: (_) => setState(() {}),
-                onSubmitted: (_) => complete(),
-              ),
-              const SizedBox(height: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                decoration: BoxDecoration(
-                  color: invalid || short ? const Color(0xfffff2f2) : const Color(0xffeaf6ef),
-                  borderRadius: BorderRadius.circular(6)),
-                child: Row(children: [
-                  Expanded(child: Text(invalid ? 'Invalid amount' : short ? 'Balance' : 'Change',
-                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: statusColor))),
-                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                    FittedBox(fit: BoxFit.scaleDown, child: Text(_money(statusAmount, statusCurrency),
-                      style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold, color: statusColor))),
-                    if (other != null)
-                      Text(_money(statusAmount == null ? null : _convert(statusAmount, statusCurrency, statusOther), statusOther),
-                        style: TextStyle(fontSize: 12, color: statusColor)),
-                  ])),
-                ]),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: _remark, maxLength: 500, maxLines: 1,
-                decoration: const InputDecoration(hintText: 'Remark (optional)', counterText: '',
-                  contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8)),
-                style: const TextStyle(fontSize: 13),
-              ),
-              const SizedBox(height: 8),
-              SizedBox(height: 38, child: FilledButton(
-                onPressed: canComplete ? complete : null,
-                child: const Text('Complete & Print', style: TextStyle(fontWeight: FontWeight.w600)),
-              )),
-            ]),
-          )),
-        ]),
-      ),
-    );
-  }
-}
-).hasMatch(ungrouped);
-                    return valid ? newValue.copyWith(text: text, composing: TextRange.empty) : oldValue;
-                  }),
-                ],
-                decoration: InputDecoration(
-                  labelText: 'Received ($activeCurrency)',
-                  hintText: '0',
-                  prefixText: activeCurrency == 'USD' ? r'$ ' : activeCurrency == 'KHR' ? '៛ ' : '',
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                  errorText: _amount(_selectedMode) == null ? 'Invalid amount' : null,
-                ),
-                style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
-                onChanged: (_) => setState(() {}),
-                onSubmitted: (_) => complete(),
-              ),
-              const SizedBox(height: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                decoration: BoxDecoration(
-                  color: invalid || short ? const Color(0xfffff2f2) : const Color(0xffeaf6ef),
-                  borderRadius: BorderRadius.circular(6)),
-                child: Row(children: [
-                  Expanded(child: Text(invalid ? 'Invalid amount' : short ? 'Balance' : 'Change',
-                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: statusColor))),
-                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                    FittedBox(fit: BoxFit.scaleDown, child: Text(_money(statusAmount, statusCurrency),
-                      style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold, color: statusColor))),
-                    if (other != null)
-                      Text(_money(statusAmount == null ? null : _convert(statusAmount, statusCurrency, statusOther), statusOther),
-                        style: TextStyle(fontSize: 12, color: statusColor)),
-                  ])),
-                ]),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: _remark, maxLength: 500, maxLines: 1,
-                decoration: const InputDecoration(hintText: 'Remark (optional)', counterText: '',
-                  contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8)),
-                style: const TextStyle(fontSize: 13),
-              ),
-              const SizedBox(height: 8),
-              SizedBox(height: 38, child: FilledButton(
-                onPressed: canComplete ? complete : null,
-                child: const Text('Complete & Print', style: TextStyle(fontWeight: FontWeight.w600)),
-              )),
-            ]),
-          )),
-        ]),
-      ),
-    );
-  }
-}
-).hasMatch(ungrouped)
-                      : RegExp(r'^\d{0,12}(\.\d{0,2})?$').hasMatch(text);
-                    return valid ? newValue.copyWith(text: text, composing: TextRange.empty) : oldValue;
                   }),
                 ],
                 decoration: InputDecoration(
