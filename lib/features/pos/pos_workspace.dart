@@ -1,3 +1,4 @@
+import '../printer/printer_settings_dialog.dart';
 import 'package:flutter/material.dart';
 import '../../core/theme.dart';
 import '../../core/bcn_logo.dart';
@@ -73,6 +74,7 @@ class _PosWorkspaceState extends State<PosWorkspace> {
             ])),
           ]),
           actions: [
+            IconButton(tooltip: 'Printer Settings', onPressed: _busy ? null : () => showPrinterSettings(context), icon: const Icon(Icons.print)),
             Text(widget.session.fullName, style: const TextStyle(color: Colors.white, fontSize: 13)),
             const SizedBox(width: 12),
             OutlinedButton.icon(
