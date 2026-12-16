@@ -934,6 +934,9 @@ class _LiveCartPageState extends State<LiveCartPage> {
     final secondary = other == null || payable == null ? null :
         exchange?.convert(payable, currency, other);
     final change = Decimal.tryParse(payload['change_amount']?.toString() ?? '');
+    // Start the receipt job immediately; do not wait for the success dialog.
+    // Capture errors so a print failure can never be treated as a payment failure.
+    final firstPrint = _autoPrintReceipt(receipt);
     await showPaymentNotice(context, notice: PaymentNotice.success,
       invoice: receipt['name']?.toString(),
       amount: payable == null ? null : _noticeMoney(payable, currency),
@@ -942,8 +945,9 @@ class _LiveCartPageState extends State<LiveCartPage> {
     );
     if (!mounted) return;
     try {
-      if ((await ReceiptPrinterSettings.load()).autoPrint && mounted) {
-        await _printWithRetry(receipt);
+      final failure = await firstPrint;
+      if (failure != null && mounted) {
+        await _printWithRetry(receipt, initialFailure: failure);
       }
     } catch (error) {
       if (mounted) _showSearchError('Invoice submitted. Printer settings error: $error');
@@ -954,17 +958,37 @@ class _LiveCartPageState extends State<LiveCartPage> {
     locale: 'en_US', name: currency, symbol: _symbol(currency), decimalDigits: 2,
   ).format(double.parse(value.toString()));
 
-  Future<void> _printWithRetry(Map<String, dynamic> receipt) async {
-    while (mounted) {
-      try {
-        if (await _paymentService.printReceipt(receipt)) return;
-      } catch (error) {
-        debugPrint('POS receipt print: $error');
+  Future<String?> _autoPrintReceipt(Map<String, dynamic> receipt) async {
+    try {
+      final settings = await ReceiptPrinterSettings.load();
+      if (!settings.autoPrint) {
+        debugPrint('POS receipt: auto print disabled; use F10.');
+        return null;
       }
-      if (!mounted) return;
+      return await _attemptReceiptPrint(receipt);
+    } catch (error) {
+      return 'Printer settings: $error';
+    }
+  }
+
+  Future<String?> _attemptReceiptPrint(Map<String, dynamic> receipt) async {
+    try {
+      debugPrint('POS receipt: printing ${receipt['name']} format=${receipt['print_format']}');
+      if (await _paymentService.printReceipt(receipt)) return null;
+      return 'Printer did not accept the print job.';
+    } catch (error) {
+      debugPrint('POS receipt print: $error');
+      return error.toString();
+    }
+  }
+
+  Future<void> _printWithRetry(Map<String, dynamic> receipt, {String? initialFailure}) async {
+    var failure = initialFailure ?? await _attemptReceiptPrint(receipt);
+    while (mounted && failure != null) {
       final retry = await showPaymentNotice(context, notice: PaymentNotice.printFailed,
-        invoice: receipt['name']?.toString(), action: 'Reprint');
-      if (!retry) return;
+        message: failure, invoice: receipt['name']?.toString(), action: 'Reprint');
+      if (!retry || !mounted) return;
+      failure = await _attemptReceiptPrint(receipt);
     }
   }
 
