@@ -170,12 +170,12 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
     );
   }
 
-  InputDecoration _field(String label) => InputDecoration(
+  InputDecoration _field(String label, {double verticalPadding = 9}) => InputDecoration(
     labelText: label,
     filled: true,
     fillColor: Colors.white,
     isDense: true,
-    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: verticalPadding),
     border: OutlineInputBorder(borderRadius: BorderRadius.circular(8),
       borderSide: const BorderSide(color: _border)),
     enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8),
@@ -258,7 +258,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
               ]),
               const SizedBox(height: 7),
               Container(
-                padding: const EdgeInsets.all(9),
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 12),
                 decoration: BoxDecoration(color: _pale, borderRadius: BorderRadius.circular(10),
                   border: Border.all(color: _border)),
                 child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -270,7 +270,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                       bluetooth ? 'Bluetooth Configuration' : 'USB Printer Configuration',
                       style: const TextStyle(fontWeight: FontWeight.w600, color: _ink))),
                   ]),
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 10),
                   if (network) ...[
                     Row(children: [
                       Expanded(flex: 3, child: TextField(controller: host, enabled: !busy,
@@ -284,7 +284,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                   ] else ...[
                     Row(children: [
                       Expanded(child: InputDecorator(
-                        decoration: _field(bluetooth ? 'Paired System Printer' : 'Printer Name'),
+                        decoration: _field(bluetooth ? 'Paired System Printer' : 'Printer Name', verticalPadding: 15),
                         child: DropdownButtonHideUnderline(child: DropdownButton<String>(
                           isExpanded: true, isDense: true,
                           value: printers.any((p) => p.url == printer) ? printer : null,
@@ -298,7 +298,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                       IconButton(tooltip: 'Refresh printers', onPressed: busy ? null : _refresh,
                         icon: const Icon(Icons.refresh, color: _blue)),
                     ]),
-                    const SizedBox(height: 7),
+                    const SizedBox(height: 10),
                     _info(bluetooth ? 'Pair and install your Bluetooth printer in your operating system first.'
                       : 'Select a printer installed on your computer.'),
                   ],
