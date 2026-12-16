@@ -69,7 +69,9 @@ class LiveCustomerService {
     final customer = _parse(rows.first as Map);
     if (customer.code.isEmpty) return null;
     if (customer.code.toLowerCase() != query.toLowerCase() &&
-        customer.phone.trim() != query) return null;
+        customer.phone.trim() != query) {
+      return null;
+    }
     return customer;
   }
 
