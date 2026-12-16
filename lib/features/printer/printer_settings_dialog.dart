@@ -15,7 +15,7 @@ class PrinterSettingsDialog extends StatefulWidget {
 
 class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
   String type = 'USB', printer = '';
-  int paper = 80, copies = 1;
+  int paper = 80;
   bool autoPrint = true, cut = true, busy = true;
   String? error;
   List<Printer> printers = [];
@@ -32,7 +32,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
       final s = await ReceiptPrinterSettings.load();
       if (!mounted) return;
       type = s.type; printer = s.printer; paper = s.paper;
-      copies = s.copies; autoPrint = s.autoPrint; cut = s.cut;
+      autoPrint = s.autoPrint; cut = s.cut;
       host.text = s.host; port.text = s.port.toString();
       printers = await Printing.listPrinters();
     } catch (e) {
@@ -57,7 +57,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
     }
     return ReceiptPrinterSettings(type: type, printer: printer,
       host: host.text.trim(), port: p ?? 9100, paper: paper,
-      autoPrint: autoPrint, cut: cut, copies: copies);
+      autoPrint: autoPrint, cut: cut, copies: 1);
   }
   Future<void> _save() async {
     setState(() { busy = true; error = null; });
@@ -116,55 +116,259 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
       if (mounted) setState(() => busy = false);
     }
   }
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Printer Settings'),
-    content: SizedBox(width: 440, child: SingleChildScrollView(child: Column(
-      mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch,
+  static const _blue = Color(0xFF1D4ED8);
+  static const _green = Color(0xFF059669);
+  static const _ink = Color(0xFF334155);
+  static const _muted = Color(0xFF64748B);
+  static const _border = Color(0xFFE2E8F0);
+  static const _pale = Color(0xFFF8FAFC);
+
+  Widget _label(String text) => Text(text, style: const TextStyle(
+    fontSize: 12, fontWeight: FontWeight.w600, color: _ink,
+    letterSpacing: 0.5,
+  ));
+
+  Widget _choice({required String title, required String subtitle,
+    required IconData icon, required bool selected,
+    required VoidCallback onTap, bool horizontal = false}) {
+    final color = selected ? _blue : _muted;
+    final text = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: horizontal ? CrossAxisAlignment.start : CrossAxisAlignment.center,
       children: [
-        if (busy) const LinearProgressIndicator(),
-        const Text('Connection Type'),
-        SegmentedButton<String>(
-          segments: const [
-            ButtonSegment(value: 'USB', label: Text('USB'), icon: Icon(Icons.usb)),
-            ButtonSegment(value: 'Wi-Fi', label: Text('Wi-Fi'), icon: Icon(Icons.wifi)),
-            ButtonSegment(value: 'Bluetooth', label: Text('Bluetooth'), icon: Icon(Icons.bluetooth)),
-          ], selected: {type}, onSelectionChanged: busy ? null : (v) => setState(() => type = v.first)),
-        const SizedBox(height: 12),
-        if (type == 'Wi-Fi') ...[
-          TextField(controller: host, enabled: !busy, decoration: const InputDecoration(labelText: 'Printer IP / Host')),
-          TextField(controller: port, enabled: !busy, decoration: const InputDecoration(labelText: 'Port')),
-          const Text('ESC/POS network printer; PDF width must match paper.'),
-        ] else ...[
-          DropdownButton<String>(isExpanded: true,
-            value: printers.any((p) => p.url == printer) ? printer : null,
-            hint: const Text('Select installed printer'),
-            items: printers.map((p) => DropdownMenuItem(value: p.url, child: Text(p.name, overflow: TextOverflow.ellipsis))).toList(),
-            onChanged: busy ? null : (v) => setState(() => printer = v ?? '')),
-          TextButton.icon(onPressed: busy ? null : _refresh, icon: const Icon(Icons.refresh), label: const Text('Refresh printers')),
-          Text(type == 'Bluetooth' ? 'Pair and install a compatible system printer first.' : 'Install the printer driver in your operating system.'),
-          const Text('Paper size and cutter are controlled by the system printer driver.'),
-        ],
-        const SizedBox(height: 12),
-        const Text('Paper width'),
-        SegmentedButton<int>(segments: const [
-          ButtonSegment(value: 58, label: Text('58 mm')),
-          ButtonSegment(value: 80, label: Text('80 mm')),
-        ], selected: {paper}, onSelectionChanged: busy ? null : (v) => setState(() => paper = v.first)),
-        const SizedBox(height: 12),
-        const Text('Copies'),
-        SegmentedButton<int>(segments: const [
-          ButtonSegment(value: 1, label: Text('1')), ButtonSegment(value: 2, label: Text('2')), ButtonSegment(value: 3, label: Text('3')),
-        ], selected: {copies}, onSelectionChanged: busy ? null : (v) => setState(() => copies = v.first)),
-        SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('Auto print after payment'), value: autoPrint, onChanged: busy ? null : (v) => setState(() => autoPrint = v)),
-        if (type == 'Wi-Fi') SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('Auto paper cut'), value: cut, onChanged: busy ? null : (v) => setState(() => cut = v)),
-        if (error != null) Text(error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+        Text(title, style: TextStyle(fontWeight: FontWeight.w600,
+          color: selected ? _blue : _ink)),
+        const SizedBox(height: 3),
+        Text(subtitle, style: const TextStyle(fontSize: 11, color: _muted)),
       ],
-    ))),
-    actions: [
-      TextButton(onPressed: busy ? null : () => Navigator.pop(context), child: const Text('Cancel')),
-      OutlinedButton.icon(onPressed: busy ? null : _test, icon: const Icon(Icons.print), label: const Text('Test Print')),
-      FilledButton(onPressed: busy ? null : _save, child: const Text('Save Settings')),
+    );
+    return Material(
+      color: selected ? const Color(0xFFEFF6FF) : Colors.white,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(color: selected ? _blue : _border, width: selected ? 2 : 1),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: busy ? null : onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
+          child: horizontal
+            ? Row(children: [
+                Icon(icon, color: color, size: 22),
+                const SizedBox(width: 8),
+                Expanded(child: text),
+                if (selected) const Icon(Icons.check_circle, color: _blue, size: 17),
+              ])
+            : Column(mainAxisSize: MainAxisSize.min, children: [
+                Icon(icon, color: color, size: 28),
+                const SizedBox(height: 8),
+                text,
+              ]),
+        ),
+      ),
+    );
+  }
+
+  InputDecoration _field(String label) => InputDecoration(
+    labelText: label,
+    filled: true,
+    fillColor: Colors.white,
+    isDense: true,
+    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8),
+      borderSide: const BorderSide(color: _border)),
+    enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8),
+      borderSide: const BorderSide(color: _border)),
+    focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8),
+      borderSide: const BorderSide(color: _blue, width: 1.5)),
+  );
+
+  Widget _info(String message) => Row(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      const Icon(Icons.info_outline, size: 16, color: _muted),
+      const SizedBox(width: 8),
+      Expanded(child: Text(message, style: const TextStyle(fontSize: 12, color: _muted))),
     ],
   );
+
+  Widget _preference(IconData icon, String title, String subtitle,
+      bool value, ValueChanged<bool> onChanged) => Row(children: [
+    Icon(icon, color: _muted, size: 22),
+    const SizedBox(width: 12),
+    Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text(title, style: const TextStyle(fontWeight: FontWeight.w600, color: _ink)),
+      const SizedBox(height: 3),
+      Text(subtitle, style: const TextStyle(fontSize: 12, color: _muted)),
+    ])),
+    Switch(value: value, onChanged: busy ? null : onChanged,
+      activeThumbColor: Colors.white, activeTrackColor: _green),
+  ]);
+
+  @override
+  Widget build(BuildContext context) {
+    final network = type == 'Wi-Fi';
+    final bluetooth = type == 'Bluetooth';
+    return Dialog(
+      backgroundColor: Colors.white,
+      surfaceTintColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      clipBehavior: Clip.antiAlias,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Container(
+            color: _blue,
+            padding: const EdgeInsets.all(18),
+            child: Row(children: [
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(10)),
+                child: const Icon(Icons.print_outlined, color: Colors.white, size: 28),
+              ),
+              const SizedBox(width: 14),
+              const Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('Printer Settings', style: TextStyle(color: Colors.white,
+                  fontSize: 22, fontWeight: FontWeight.w600)),
+                SizedBox(height: 3),
+                Text('Configure your receipt printer', style: TextStyle(color: Color(0xFFDBEAFE), fontSize: 12)),
+              ])),
+              IconButton(tooltip: 'Close', onPressed: busy ? null : () => Navigator.pop(context),
+                icon: const Icon(Icons.close, color: Colors.white)),
+            ]),
+          ),
+          if (busy) const LinearProgressIndicator(minHeight: 3),
+          Flexible(child: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              _label('CONNECTION TYPE'),
+              const SizedBox(height: 9),
+              Row(children: [
+                Expanded(child: _choice(title: 'USB', subtitle: 'Cable', icon: Icons.usb,
+                  selected: type == 'USB', onTap: () => setState(() => type = 'USB'))),
+                const SizedBox(width: 10),
+                Expanded(child: _choice(title: 'Wi-Fi', subtitle: 'Network', icon: Icons.wifi,
+                  selected: network, onTap: () => setState(() => type = 'Wi-Fi'))),
+                const SizedBox(width: 10),
+                Expanded(child: _choice(title: 'Bluetooth', subtitle: 'Wireless', icon: Icons.bluetooth,
+                  selected: bluetooth, onTap: () => setState(() => type = 'Bluetooth'))),
+              ]),
+              const SizedBox(height: 16),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(color: _pale, borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: _border)),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  Row(children: [
+                    Icon(network ? Icons.wifi : bluetooth ? Icons.bluetooth : Icons.usb,
+                      color: _blue, size: 20),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text(network ? 'Network Configuration' :
+                      bluetooth ? 'Bluetooth Configuration' : 'USB Printer Configuration',
+                      style: const TextStyle(fontWeight: FontWeight.w600, color: _ink))),
+                  ]),
+                  const SizedBox(height: 14),
+                  if (network) ...[
+                    Row(children: [
+                      Expanded(flex: 3, child: TextField(controller: host, enabled: !busy,
+                        decoration: _field('IP Address / Host'))),
+                      const SizedBox(width: 12),
+                      Expanded(child: TextField(controller: port, enabled: !busy,
+                        keyboardType: TextInputType.number, decoration: _field('Port'))),
+                    ]),
+                    const SizedBox(height: 10),
+                    _info('Connect using your printer\'s local IP address.'),
+                  ] else ...[
+                    Row(children: [
+                      Expanded(child: InputDecorator(
+                        decoration: _field(bluetooth ? 'Paired System Printer' : 'Printer Name'),
+                        child: DropdownButtonHideUnderline(child: DropdownButton<String>(
+                          isExpanded: true, isDense: true,
+                          value: printers.any((p) => p.url == printer) ? printer : null,
+                          hint: const Text('Select installed printer'),
+                          items: printers.map((p) => DropdownMenuItem(value: p.url,
+                            child: Text(p.name, overflow: TextOverflow.ellipsis))).toList(),
+                          onChanged: busy ? null : (v) => setState(() => printer = v ?? ''),
+                        )),
+                      )),
+                      const SizedBox(width: 8),
+                      IconButton(tooltip: 'Refresh printers', onPressed: busy ? null : _refresh,
+                        icon: const Icon(Icons.refresh, color: _blue)),
+                    ]),
+                    const SizedBox(height: 10),
+                    _info(bluetooth ? 'Pair and install your Bluetooth printer in your operating system first.'
+                      : 'Select a printer installed on your computer.'),
+                  ],
+                ]),
+              ),
+              const SizedBox(height: 18),
+              _label('PAPER SIZE'),
+              const SizedBox(height: 9),
+              Row(children: [
+                Expanded(child: _choice(title: '58 mm', subtitle: 'Small receipt',
+                  icon: Icons.receipt_long, selected: paper == 58, horizontal: true,
+                  onTap: () => setState(() => paper = 58))),
+                const SizedBox(width: 10),
+                Expanded(child: _choice(title: '80 mm', subtitle: 'Standard receipt',
+                  icon: Icons.receipt_long, selected: paper == 80, horizontal: true,
+                  onTap: () => setState(() => paper = 80))),
+              ]),
+              const SizedBox(height: 18),
+              _label('PRINT PREFERENCES'),
+              const SizedBox(height: 9),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                decoration: BoxDecoration(border: Border.all(color: _border),
+                  borderRadius: BorderRadius.circular(10)),
+                child: Column(children: [
+                  _preference(Icons.print_outlined, 'Automatic Printing',
+                    'Print after successful payment', autoPrint, (v) => setState(() => autoPrint = v)),
+                  if (network) ...[
+                    const Divider(color: _border, height: 18),
+                    _preference(Icons.content_cut, 'Auto Paper Cut',
+                      'Cut paper after printing', cut, (v) => setState(() => cut = v)),
+                  ],
+                ]),
+              ),
+              if (!network) ...[
+                const SizedBox(height: 9),
+                _info('Paper size and auto cutter are controlled by the printer driver.'),
+              ],
+              if (error != null) ...[
+                const SizedBox(height: 12),
+                Text(error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+              ],
+            ]),
+          )),
+          const Divider(height: 1, color: _border),
+          Container(
+            color: _pale,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+            child: Row(children: [
+              TextButton(onPressed: busy ? null : () => Navigator.pop(context),
+                child: const Text('Cancel', style: TextStyle(color: _muted))),
+              const Spacer(),
+              OutlinedButton.icon(
+                onPressed: busy ? null : _test,
+                style: OutlinedButton.styleFrom(foregroundColor: _blue,
+                  side: const BorderSide(color: _blue),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8))),
+                icon: const Icon(Icons.print_outlined, size: 18), label: const Text('Test Print')),
+              const SizedBox(width: 10),
+              FilledButton.icon(
+                onPressed: busy ? null : _save,
+                style: FilledButton.styleFrom(backgroundColor: _green, foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8))),
+                icon: const Icon(Icons.check, size: 18), label: const Text('Save Settings')),
+            ]),
+          ),
+        ]),
+      ),
+    );
+  }
 }
