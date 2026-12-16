@@ -50,41 +50,90 @@ class ReceiptPrinterService {
       }
       return true;
     }
-    // ESC/POS raster printing preserves glyphs already rendered by ERPNext.
     final width = settings.paper == 58 ? 384 : 576;
-    final dpi = 72.0 * width / (settings.paper / 25.4 * 72);
+    final bands = <Uint8List>[];
+    await for (final page in Printing.raster(bytes, dpi: 203.0)) {
+      final pixels = page.pixels;
+      final sourceWidth = page.width;
+      final sourceHeight = page.height;
+      if (sourceWidth <= 0 || sourceHeight <= 0 ||
+          pixels.length != sourceWidth * sourceHeight * 4) {
+        throw StateError('Invalid receipt raster.');
+      }
+
+      int grayAt(int x, int y) {
+        final i = (y * sourceWidth + x) * 4;
+        final alpha = pixels[i + 3];
+        final gray = (pixels[i] * 299 + pixels[i + 1] * 587 +
+            pixels[i + 2] * 114) ~/ 1000;
+        return (gray * alpha + 255 * (255 - alpha)) ~/ 255;
+      }
+
+      var left = sourceWidth;
+      var right = -1;
+      var first = sourceHeight;
+      var last = -1;
+      for (var y = 0; y < sourceHeight; y++) {
+        for (var x = 0; x < sourceWidth; x++) {
+          if (grayAt(x, y) < 200) {
+            if (x < left) left = x;
+            if (x > right) right = x;
+            if (y < first) first = y;
+            if (y > last) last = y;
+          }
+        }
+      }
+      if (right < left || last < first) continue;
+
+      // Preserve a small safety margin around the detected content.
+      left = (left - 3).clamp(0, sourceWidth - 1).toInt();
+      right = (right + 3).clamp(0, sourceWidth - 1).toInt();
+      first = (first - 3).clamp(0, sourceHeight - 1).toInt();
+      last = (last + 3).clamp(0, sourceHeight - 1).toInt();
+      final cropWidth = right - left + 1;
+      final cropHeight = last - first + 1;
+      final targetWidth = width - 8;
+      final targetHeight = (cropHeight * targetWidth / cropWidth)
+          .round().clamp(1, 1000000).toInt();
+      final stride = width ~/ 8;
+
+      for (var top = 0; top < targetHeight; top += 128) {
+        final rows = (targetHeight - top).clamp(0, 128).toInt();
+        final band = Uint8List(8 + stride * rows);
+        band.setAll(0, [29, 118, 48, 0, stride & 255,
+          stride >> 8, rows & 255, rows >> 8]);
+        for (var y = 0; y < rows; y++) {
+          final sy = first + ((top + y) * cropHeight ~/ targetHeight);
+          for (var x = 0; x < targetWidth; x++) {
+            final sx = left + (x * cropWidth ~/ targetWidth);
+            if (grayAt(sx, sy) < 200) {
+              final dx = x + 4;
+              band[8 + y * stride + (dx ~/ 8)] |= 128 >> (dx % 8);
+            }
+          }
+        }
+        bands.add(band);
+      }
+    }
+    if (bands.isEmpty) {
+      throw StateError('Receipt PDF has no printable content.');
+    }
+
     final socket = await Socket.connect(settings.host, settings.port,
       timeout: const Duration(seconds: 5));
     try {
       for (var copy = 0; copy < settings.copies; copy++) {
         socket.add([27, 64, 27, 97, 0]);
-        await for (final page in Printing.raster(bytes, dpi: dpi)) {
-          final pixels = page.pixels;
-          final stride = (width + 7) ~/ 8;
-          // Send bands rather than exceeding printer raster buffer limits.
-          for (var top = 0; top < page.height; top += 128) {
-            final rows = (page.height - top).clamp(0, 128).toInt();
-            final band = Uint8List(stride * rows);
-            for (var y = 0; y < rows; y++) {
-              for (var x = 0; x < width && x < page.width; x++) {
-                final i = ((top + y) * page.width + x) * 4;
-                final alpha = pixels[i + 3];
-                final gray = (pixels[i] * 299 + pixels[i + 1] * 587 + pixels[i + 2] * 114) ~/ 1000;
-                if ((gray * alpha + 255 * (255 - alpha)) ~/ 255 < 160) {
-                  band[y * stride + (x ~/ 8)] |= 128 >> (x % 8);
-                }
-              }
-            }
-            socket.add([29, 118, 48, 0, stride & 255, stride >> 8, rows & 255, rows >> 8]);
-            socket.add(band);
-            await socket.flush().timeout(const Duration(seconds: 10));
-          }
+        for (final band in bands) {
+          socket.add(band);
+          await socket.flush().timeout(const Duration(seconds: 10));
         }
         socket.add([10, 10, 10]);
         if (settings.cut) socket.add([29, 86, 0]);
         await socket.flush().timeout(const Duration(seconds: 10));
       }
-      return true; // transport acceptance, not physical paper confirmation
+      await socket.close().timeout(const Duration(seconds: 10));
+      return true;
     } finally {
       socket.destroy();
     }
