@@ -44,6 +44,35 @@ class LiveCustomerService {
     return rows.whereType<Map>().map(_parse).where((row) => row.code.isNotEmpty).toList();
   }
 
+  // Query exact matches separately from the paginated partial-name search.
+  // Two results are sufficient to detect ambiguity; never auto-select it.
+  Future<Customer?> findUniqueExact(String term) async {
+    final query = term.trim();
+    if (query.isEmpty) return null;
+    final response = await session.client.get<Map<String, dynamic>>(
+      'api/resource/Customer',
+      queryParameters: {
+        'fields': jsonEncode(['name', 'customer_name', 'mobile_no', 'customer_group', 'default_currency']),
+        'filters': jsonEncode([['disabled', '=', 0]]),
+        'or_filters': jsonEncode([
+          ['name', '=', query],
+          ['mobile_no', '=', query],
+        ]),
+        'limit_page_length': 2,
+      },
+    );
+    final rows = response.data?['data'];
+    if (rows is! List) {
+      throw const FormatException('Invalid customer response.');
+    }
+    if (rows.length != 1 || rows.first is! Map) return null;
+    final customer = _parse(rows.first as Map);
+    if (customer.code.isEmpty) return null;
+    if (customer.code.toLowerCase() != query.toLowerCase() &&
+        customer.phone.trim() != query) return null;
+    return customer;
+  }
+
   Future<Customer?> getDefault(String code) async {
     if (code.isEmpty) return null;
     final response = await session.client.get<Map<String, dynamic>>(
