@@ -257,13 +257,26 @@ class _LiveCartPageState extends State<LiveCartPage> {
     if (_busy || _paymentLocked()) return;
     setState(() => _busy = true);
     try {
-      final selected = await showDialog<Customer>(
+      final query = _customerQuery.text.trim();
+      Customer? selected;
+      if (query.isNotEmpty) {
+        try {
+          selected = await _customerService.findUniqueExact(query);
+        } catch (_) {
+          if (!mounted) return;
+          _showSearchError('Unable to verify customer. Check connection and Customer read permission.');
+          return;
+        }
+      }
+      if (!mounted) return;
+      selected ??= await showDialog<Customer>(
         context: context,
-        builder: (_) => LiveCustomerDialog(service: _customerService, initial: _customerQuery.text),
+        builder: (_) => LiveCustomerDialog(service: _customerService, initial: query),
       );
       if (!mounted || selected == null) return;
+      final customer = selected;
       setState(() {
-        _customer = selected;
+        _customer = customer;
         _customerQuery.clear();
       });
       _schedulePreview(immediate: true);
