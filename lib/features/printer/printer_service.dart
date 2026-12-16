@@ -44,7 +44,9 @@ class ReceiptPrinterService {
       if (matches.isEmpty) throw StateError('Saved printer is unavailable. Open Printer Settings.');
       for (var i = 0; i < settings.copies; i++) {
         if (!await Printing.directPrintPdf(printer: matches.first,
-          name: name, dynamicLayout: false, onLayout: (_) async => bytes)) return false;
+          name: name, dynamicLayout: false, onLayout: (_) async => bytes)) {
+          return false;
+        }
       }
       return true;
     }
