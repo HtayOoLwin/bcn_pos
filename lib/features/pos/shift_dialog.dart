@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:decimal/decimal.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -6,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import '../../core/theme.dart';
 import '../auth/auth_session.dart';
+import '../printer/printer_service.dart';
 import 'pos_bootstrap.dart';
 import 'live_exchange.dart';
 
@@ -127,7 +129,7 @@ class _ShiftDialogState extends State<ShiftDialog> {
       final result = await shiftRequest(widget.session, widget.setup, 'summary');
       if (!mounted) return;
       if (_closed(result)) {
-        Navigator.pop(context, true);
+        await _finishClosing(result);
         return;
       }
       if (result['status'] != 'Ready') {
@@ -216,8 +218,12 @@ class _ShiftDialogState extends State<ShiftDialog> {
         widget.opening ? 'open' : 'close',
         amounts: amounts, snapshot: _summary?['snapshot']?.toString());
       if (!mounted) return;
-      if ((widget.opening && result['status'] == 'Open') || (!widget.opening && _closed(result))) {
+      if (widget.opening && result['status'] == 'Open') {
         Navigator.pop(context, true);
+        return;
+      }
+      if (!widget.opening && _closed(result)) {
+        await _finishClosing(result);
         return;
       }
       setState(() {
@@ -235,6 +241,21 @@ class _ShiftDialogState extends State<ShiftDialog> {
     } finally {
       if (mounted) setState(() { _busy = false; _submitting = false; });
     }
+  }
+
+  Future<void> _finishClosing(Map<String, dynamic> result) async {
+    final name = (result['name'] ?? _closingName ?? '').toString().trim();
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _ClosingReportDialog(
+        session: widget.session,
+        profile: widget.setup.profile,
+        closingName: name,
+      ),
+    );
+    if (!mounted) return;
+    Navigator.pop(context, true);
   }
 
   final _number = NumberFormat('#,##0.00', 'en_US');
@@ -616,4 +637,169 @@ class _ShiftDialogState extends State<ShiftDialog> {
       ),
     );
   }
+}
+
+class _ClosingReportDialog extends StatefulWidget {
+  const _ClosingReportDialog({
+    required this.session,
+    required this.profile,
+    required this.closingName,
+  });
+
+  final AuthSession session;
+  final String profile;
+  final String closingName;
+
+  @override
+  State<_ClosingReportDialog> createState() => _ClosingReportDialogState();
+}
+
+class _ClosingReportDialogState extends State<_ClosingReportDialog> {
+  bool _printing = false;
+  String? _message;
+  bool _printed = false;
+
+  Future<void> _printReport() async {
+    if (_printing || widget.closingName.isEmpty) return;
+    setState(() {
+      _printing = true;
+      _printed = false;
+      _message = null;
+    });
+    try {
+      final response = await widget.session.client.get<List<int>>(
+        'api/method/frappe.utils.print_format.download_pdf',
+        queryParameters: {
+          'doctype': 'POS Closing Entry',
+          'name': widget.closingName,
+          'format': 'SD POS Closing - 80mm Thermal',
+          'no_letterhead': 1,
+        },
+        options: Options(responseType: ResponseType.bytes),
+      );
+      final data = response.data;
+      if (data == null || data.length < 5 ||
+          ascii.decode(data.take(5).toList(), allowInvalid: true) != '%PDF-') {
+        throw const FormatException('ERPNext did not return a closing report PDF.');
+      }
+      final accepted = await ReceiptPrinterService.printPdf(
+        Uint8List.fromList(data),
+        widget.closingName,
+        await ReceiptPrinterSettings.load(),
+      );
+      if (!accepted) {
+        throw StateError('Printer did not accept the print job.');
+      }
+      if (!mounted) return;
+      setState(() {
+        _printed = true;
+        _message = 'Print job sent.';
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _message = error is DioException
+            ? 'Unable to download closing report (HTTP ${error.response?.statusCode ?? "network"}). Check the print format and permissions, then retry.'
+            : error.toString();
+      });
+    } finally {
+      if (mounted) setState(() => _printing = false);
+    }
+  }
+
+  Widget _detail(String label, String value) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 5),
+    child: Row(children: [
+      Expanded(child: Text(label, style: const TextStyle(color: muted, fontSize: 13))),
+      const SizedBox(width: 12),
+      Expanded(flex: 2, child: Text(value, textAlign: TextAlign.right,
+        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13))),
+    ]),
+  );
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_printing,
+    child: Dialog(
+      backgroundColor: Colors.white,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      child: SizedBox(
+        width: 440,
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Container(
+            color: blue,
+            padding: const EdgeInsets.only(left: 14, right: 4),
+            child: Row(children: [
+              const Expanded(child: Text('Shift Closed',
+                style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold))),
+              IconButton(
+                tooltip: 'Close',
+                onPressed: _printing ? null : () => Navigator.pop(context),
+                icon: const Icon(Icons.close, color: Colors.white),
+              ),
+            ]),
+          ),
+          Flexible(child: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              const Icon(Icons.check_circle, color: green, size: 60),
+              const SizedBox(height: 10),
+              const Text('Shift Closed Successfully', textAlign: TextAlign.center,
+                style: TextStyle(color: green, fontSize: 21, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 6),
+              const Text('Your shift has been closed successfully.',
+                textAlign: TextAlign.center, style: TextStyle(color: muted)),
+              const SizedBox(height: 16),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xfff8fafc),
+                  border: Border.all(color: line),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Column(children: [
+                  _detail('POS Profile', widget.profile),
+                  _detail('Cashier', widget.session.fullName),
+                  _detail('Closing Entry', widget.closingName.isEmpty ? 'Unavailable' : widget.closingName),
+                ]),
+              ),
+              if (widget.closingName.isEmpty) ...[
+                const SizedBox(height: 10),
+                const Text('Closing entry number was not returned. Print the report from ERPNext.',
+                  style: TextStyle(color: red, fontSize: 12)),
+              ],
+              if (_message != null) ...[
+                const SizedBox(height: 10),
+                Text(_message!, style: TextStyle(color: _printed ? green : red, fontSize: 12)),
+              ],
+              const SizedBox(height: 16),
+              Row(children: [
+                Expanded(child: OutlinedButton.icon(
+                  onPressed: _printing || widget.closingName.isEmpty ? null : _printReport,
+                  icon: _printing
+                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.print_outlined, size: 19),
+                  label: Text(_printing ? 'Printing...' : 'Print Report'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: blue,
+                    side: const BorderSide(color: blue),
+                    minimumSize: const Size(0, 44),
+                  ),
+                )),
+                const SizedBox(width: 12),
+                Expanded(child: FilledButton(
+                  onPressed: _printing ? null : () => Navigator.pop(context),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: green, foregroundColor: Colors.white,
+                    minimumSize: const Size(0, 44)),
+                  child: const Text('Done'),
+                )),
+              ]),
+            ]),
+          )),
+        ]),
+      ),
+    ),
+  );
 }
