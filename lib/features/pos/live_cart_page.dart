@@ -1,3 +1,5 @@
+import '../printer/printer_settings_dialog.dart';
+import '../printer/printer_service.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:dio/dio.dart';
@@ -939,7 +941,13 @@ class _LiveCartPageState extends State<LiveCartPage> {
       change: change == null ? null : _noticeMoney(change, payload['change_currency']?.toString() ?? currency),
     );
     if (!mounted) return;
-    await _printWithRetry(receipt);
+    try {
+      if ((await ReceiptPrinterSettings.load()).autoPrint && mounted) {
+        await _printWithRetry(receipt);
+      }
+    } catch (error) {
+      if (mounted) _showSearchError('Invoice submitted. Printer settings error: $error');
+    }
   }
 
   String _noticeMoney(Decimal value, String currency) => NumberFormat.currency(
@@ -1396,6 +1404,10 @@ class _LiveCartPageState extends State<LiveCartPage> {
                 if (_syncing) const SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2)),
                 const SizedBox(width: 6),
                 Expanded(child: Text(_syncLabel, style: const TextStyle(color: muted, fontSize: 12))),
+                TextButton.icon(onPressed: _busy ? null : () async {
+                  await showPrinterSettings(context);
+                  if (mounted) _restoreScanFocus();
+                }, icon: const Icon(Icons.print, size: 16), label: const Text('Printer Settings')),
                 TextButton(onPressed: _syncing ? null : () => _syncCatalog(force: true), child: const Text('Sync items')),
               ]),
               const SizedBox(height: 10),
