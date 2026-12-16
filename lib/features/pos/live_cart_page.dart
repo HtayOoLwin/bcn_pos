@@ -984,7 +984,8 @@ class _LiveCartPageState extends State<LiveCartPage> {
 
   Future<void> _printWithRetry(Map<String, dynamic> receipt, {String? initialFailure}) async {
     var failure = initialFailure ?? await _attemptReceiptPrint(receipt);
-    while (mounted && failure != null) {
+    while (failure != null) {
+      if (!mounted) return;
       final retry = await showPaymentNotice(context, notice: PaymentNotice.printFailed,
         message: failure, invoice: receipt['name']?.toString(), action: 'Reprint');
       if (!retry || !mounted) return;
