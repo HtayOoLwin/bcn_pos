@@ -3,7 +3,7 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:printing/printing.dart';
+import '../printer/printer_service.dart';
 
 import '../auth/auth_session.dart';
 
@@ -123,8 +123,7 @@ class LivePaymentService {
       throw const FormatException('ERPNext did not return a receipt PDF.');
     }
     final bytes = Uint8List.fromList(data);
-    return Printing.layoutPdf(name: name, dynamicLayout: false,
-      onLayout: (_) async => bytes);
+    return ReceiptPrinterService.printPdf(bytes, name, await ReceiptPrinterSettings.load());
   }
 
   static String describe(Object error) {
