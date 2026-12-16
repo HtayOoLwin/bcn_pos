@@ -138,7 +138,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
       children: [
         Text(title, style: TextStyle(fontWeight: FontWeight.w600,
           color: selected ? _blue : _ink)),
-        const SizedBox(height: 3),
+        const SizedBox(height: 2),
         Text(subtitle, style: const TextStyle(fontSize: 11, color: _muted)),
       ],
     );
@@ -152,17 +152,17 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
       child: InkWell(
         onTap: busy ? null : onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
           child: horizontal
             ? Row(children: [
-                Icon(icon, color: color, size: 22),
+                Icon(icon, color: color, size: 18),
                 const SizedBox(width: 8),
                 Expanded(child: text),
                 if (selected) const Icon(Icons.check_circle, color: _blue, size: 17),
               ])
             : Column(mainAxisSize: MainAxisSize.min, children: [
-                Icon(icon, color: color, size: 28),
-                const SizedBox(height: 8),
+                Icon(icon, color: color, size: 20),
+                const SizedBox(height: 4),
                 text,
               ]),
         ),
@@ -175,7 +175,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
     filled: true,
     fillColor: Colors.white,
     isDense: true,
-    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
     border: OutlineInputBorder(borderRadius: BorderRadius.circular(8),
       borderSide: const BorderSide(color: _border)),
     enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8),
@@ -189,18 +189,18 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
     children: [
       const Icon(Icons.info_outline, size: 16, color: _muted),
       const SizedBox(width: 8),
-      Expanded(child: Text(message, style: const TextStyle(fontSize: 12, color: _muted))),
+      Expanded(child: Text(message, style: const TextStyle(fontSize: 11, color: _muted))),
     ],
   );
 
   Widget _preference(IconData icon, String title, String subtitle,
       bool value, ValueChanged<bool> onChanged) => Row(children: [
-    Icon(icon, color: _muted, size: 22),
-    const SizedBox(width: 12),
+    Icon(icon, color: _muted, size: 18),
+    const SizedBox(width: 8),
     Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Text(title, style: const TextStyle(fontWeight: FontWeight.w600, color: _ink)),
-      const SizedBox(height: 3),
-      Text(subtitle, style: const TextStyle(fontSize: 12, color: _muted)),
+      const SizedBox(height: 2),
+      Text(subtitle, style: const TextStyle(fontSize: 11, color: _muted)),
     ])),
     Switch(value: value, onChanged: busy ? null : onChanged,
       activeThumbColor: Colors.white, activeTrackColor: _green),
@@ -217,24 +217,24 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       clipBehavior: Clip.antiAlias,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 560),
+        constraints: const BoxConstraints(maxWidth: 460),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           Container(
             color: _blue,
-            padding: const EdgeInsets.all(18),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
             child: Row(children: [
               Container(
-                padding: const EdgeInsets.all(12),
+                padding: const EdgeInsets.all(7),
                 decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.15),
                   borderRadius: BorderRadius.circular(10)),
-                child: const Icon(Icons.print_outlined, color: Colors.white, size: 28),
+                child: const Icon(Icons.print_outlined, color: Colors.white, size: 20),
               ),
-              const SizedBox(width: 14),
+              const SizedBox(width: 9),
               const Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text('Printer Settings', style: TextStyle(color: Colors.white,
-                  fontSize: 22, fontWeight: FontWeight.w600)),
+                  fontSize: 17, fontWeight: FontWeight.w600)),
                 SizedBox(height: 3),
-                Text('Configure your receipt printer', style: TextStyle(color: Color(0xFFDBEAFE), fontSize: 12)),
+                Text('Receipt printer', style: TextStyle(color: Color(0xFFDBEAFE), fontSize: 11)),
               ])),
               IconButton(tooltip: 'Close', onPressed: busy ? null : () => Navigator.pop(context),
                 icon: const Icon(Icons.close, color: Colors.white)),
@@ -242,23 +242,23 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
           ),
           if (busy) const LinearProgressIndicator(minHeight: 3),
           Flexible(child: SingleChildScrollView(
-            padding: const EdgeInsets.all(20),
+            padding: const EdgeInsets.all(12),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               _label('CONNECTION TYPE'),
-              const SizedBox(height: 9),
+              const SizedBox(height: 6),
               Row(children: [
                 Expanded(child: _choice(title: 'USB', subtitle: 'Cable', icon: Icons.usb,
                   selected: type == 'USB', onTap: () => setState(() => type = 'USB'))),
-                const SizedBox(width: 10),
+                const SizedBox(width: 6),
                 Expanded(child: _choice(title: 'Wi-Fi', subtitle: 'Network', icon: Icons.wifi,
                   selected: network, onTap: () => setState(() => type = 'Wi-Fi'))),
-                const SizedBox(width: 10),
+                const SizedBox(width: 6),
                 Expanded(child: _choice(title: 'Bluetooth', subtitle: 'Wireless', icon: Icons.bluetooth,
                   selected: bluetooth, onTap: () => setState(() => type = 'Bluetooth'))),
               ]),
-              const SizedBox(height: 16),
+              const SizedBox(height: 7),
               Container(
-                padding: const EdgeInsets.all(14),
+                padding: const EdgeInsets.all(9),
                 decoration: BoxDecoration(color: _pale, borderRadius: BorderRadius.circular(10),
                   border: Border.all(color: _border)),
                 child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -270,16 +270,16 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                       bluetooth ? 'Bluetooth Configuration' : 'USB Printer Configuration',
                       style: const TextStyle(fontWeight: FontWeight.w600, color: _ink))),
                   ]),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 6),
                   if (network) ...[
                     Row(children: [
                       Expanded(flex: 3, child: TextField(controller: host, enabled: !busy,
                         decoration: _field('IP Address / Host'))),
-                      const SizedBox(width: 12),
+                      const SizedBox(width: 8),
                       Expanded(child: TextField(controller: port, enabled: !busy,
                         keyboardType: TextInputType.number, decoration: _field('Port'))),
                     ]),
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 7),
                     _info('Connect using your printer\'s local IP address.'),
                   ] else ...[
                     Row(children: [
@@ -298,43 +298,43 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                       IconButton(tooltip: 'Refresh printers', onPressed: busy ? null : _refresh,
                         icon: const Icon(Icons.refresh, color: _blue)),
                     ]),
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 7),
                     _info(bluetooth ? 'Pair and install your Bluetooth printer in your operating system first.'
                       : 'Select a printer installed on your computer.'),
                   ],
                 ]),
               ),
-              const SizedBox(height: 18),
+              const SizedBox(height: 7),
               _label('PAPER SIZE'),
-              const SizedBox(height: 9),
+              const SizedBox(height: 6),
               Row(children: [
-                Expanded(child: _choice(title: '58 mm', subtitle: 'Small receipt',
+                Expanded(child: _choice(title: '58 mm', subtitle: 'Small',
                   icon: Icons.receipt_long, selected: paper == 58, horizontal: true,
                   onTap: () => setState(() => paper = 58))),
-                const SizedBox(width: 10),
-                Expanded(child: _choice(title: '80 mm', subtitle: 'Standard receipt',
+                const SizedBox(width: 6),
+                Expanded(child: _choice(title: '80 mm', subtitle: 'Standard',
                   icon: Icons.receipt_long, selected: paper == 80, horizontal: true,
                   onTap: () => setState(() => paper = 80))),
               ]),
-              const SizedBox(height: 18),
+              const SizedBox(height: 7),
               _label('PRINT PREFERENCES'),
-              const SizedBox(height: 9),
+              const SizedBox(height: 6),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
                 decoration: BoxDecoration(border: Border.all(color: _border),
                   borderRadius: BorderRadius.circular(10)),
                 child: Column(children: [
                   _preference(Icons.print_outlined, 'Automatic Printing',
                     'Print after successful payment', autoPrint, (v) => setState(() => autoPrint = v)),
                   if (network) ...[
-                    const Divider(color: _border, height: 18),
+                    const Divider(color: _border, height: 8),
                     _preference(Icons.content_cut, 'Auto Paper Cut',
                       'Cut paper after printing', cut, (v) => setState(() => cut = v)),
                   ],
                 ]),
               ),
               if (!network) ...[
-                const SizedBox(height: 9),
+                const SizedBox(height: 6),
                 _info('Paper size and auto cutter are controlled by the printer driver.'),
               ],
               if (error != null) ...[
@@ -346,7 +346,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
           const Divider(height: 1, color: _border),
           Container(
             color: _pale,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
             child: Row(children: [
               TextButton(onPressed: busy ? null : () => Navigator.pop(context),
                 child: const Text('Cancel', style: TextStyle(color: _muted))),
@@ -355,16 +355,16 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                 onPressed: busy ? null : _test,
                 style: OutlinedButton.styleFrom(foregroundColor: _blue,
                   side: const BorderSide(color: _blue),
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8))),
                 icon: const Icon(Icons.print_outlined, size: 18), label: const Text('Test Print')),
-              const SizedBox(width: 10),
+              const SizedBox(width: 6),
               FilledButton.icon(
                 onPressed: busy ? null : _save,
                 style: FilledButton.styleFrom(backgroundColor: _green, foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8))),
-                icon: const Icon(Icons.check, size: 18), label: const Text('Save Settings')),
+                icon: const Icon(Icons.check, size: 18), label: const Text('Save')),
             ]),
           ),
         ]),
