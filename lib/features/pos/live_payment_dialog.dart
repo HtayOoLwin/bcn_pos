@@ -52,7 +52,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
       for (final entry in _inputs.entries) {
         if (entry.key != mode) entry.value.clear();
       }
-      if (!_cash(mode)) _inputs[mode]!.text = widget.total.toString();
+      if (!_cash(mode)) _inputs[mode]!.text = _groupAmount(widget.total.toString());
     });
     _amountFocus.requestFocus();
     final controller = _inputs[mode]!;
@@ -62,8 +62,23 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
   String _currency(String mode) =>
       widget.modeDetails[mode]?['currency']?.toString() ?? widget.currency;
 
+  String _groupAmount(String value) {
+    final parts = value.split('.');
+    final whole = parts.first;
+    final out = StringBuffer();
+    for (var i = 0; i < whole.length; i++) {
+      if (i > 0 && (whole.length - i) % 3 == 0) out.write(',');
+      out.write(whole[i]);
+    }
+    if (parts.length > 1) {
+      out.write('.');
+      out.write(parts[1]);
+    }
+    return out.toString();
+  }
+
   Decimal? _amount(String mode) {
-    final value = _inputs[mode]!.text.trim();
+    final value = _inputs[mode]!.text.trim().replaceAll(',', '');
     if (value.isEmpty) return Decimal.zero;
     final digits = _currency(mode) == 'KHR' ? 0 : 2;
     final parts = value.split('.');
@@ -104,14 +119,14 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
         if (_cash(mode)) {
           final amount = Decimal.tryParse(tenders.values.first.toString());
           if (amount != null && amount >= Decimal.zero) {
-            _inputs[mode]!.text = amount.toString();
+            _inputs[mode]!.text = _groupAmount(amount.toString());
           }
         }
         _remark.text = previous?['remark']?.toString() ?? '';
       }
     }
     if (_enabled(_selectedMode) && !_cash(_selectedMode)) {
-      _inputs[_selectedMode]!.text = widget.total.toString();
+      _inputs[_selectedMode]!.text = _groupAmount(widget.total.toString());
     }
   }
 
@@ -253,23 +268,36 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                     final text = String.fromCharCodes(newValue.text.runes.map((r) =>
                       r >= 0x1040 && r <= 0x1049 ? r - 0x1040 + 48 :
                       r >= 0x17e0 && r <= 0x17e9 ? r - 0x17e0 + 48 : r));
-                    final ungrouped = text.replaceAll(',', '');
-                    final valid = activeCurrency == 'KHR'
-                      ? RegExp(r'^\d{0,12}
-                      : RegExp(r'^\d{0,12}(\.\d{0,2})?
-                    if (!valid) return oldValue;
-                    int offset(int value) {
-                      if (value < 0) return value;
-                      final end = value.clamp(0, text.length).toInt();
-                      return text.substring(0, end).replaceAll(',', '').length;
+                    var raw = text.replaceAll(',', '');
+                    var cursor = newValue.selection.extentOffset;
+                    if (cursor < 0) cursor = text.length;
+                    var logical = text.substring(0, cursor.clamp(0, text.length).toInt())
+                        .replaceAll(',', '').length;
+                    // Backspace over a grouping comma should delete the digit
+                    // before it instead of immediately reinserting the comma.
+                    if (oldValue.selection.isCollapsed &&
+                        newValue.selection.isCollapsed &&
+                        oldValue.text.length == text.length + 1 &&
+                        oldValue.text.replaceAll(',', '') == raw &&
+                        oldValue.selection.extentOffset == cursor + 1 &&
+                        logical > 0) {
+                      raw = raw.substring(0, logical - 1) + raw.substring(logical);
+                      logical--;
                     }
-                    return newValue.copyWith(
-                      text: ungrouped,
-                      selection: TextSelection(
-                        baseOffset: offset(newValue.selection.baseOffset),
-                        extentOffset: offset(newValue.selection.extentOffset),
-                      ),
-                      composing: TextRange.empty,
+                    final valid = activeCurrency == 'KHR'
+                      ? RegExp(r'^\d{0,12}$').hasMatch(raw)
+                      : RegExp(r'^\d{0,12}(\.\d{0,2})?$').hasMatch(raw);
+                    if (!valid) return oldValue;
+                    final formatted = _groupAmount(raw);
+                    var offset = 0;
+                    var count = 0;
+                    while (offset < formatted.length && count < logical) {
+                      if (formatted[offset] != ',') count++;
+                      offset++;
+                    }
+                    return TextEditingValue(
+                      text: formatted,
+                      selection: TextSelection.collapsed(offset: offset),
                     );
                   }),
                 ],
