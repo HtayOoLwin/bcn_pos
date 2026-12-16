@@ -76,7 +76,7 @@ class PosHeader extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'CUSTOMER · ${customer.code}',
+                        'CUSTOMER',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
