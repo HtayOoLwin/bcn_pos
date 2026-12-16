@@ -128,9 +128,12 @@ class ReceiptPrinterService {
           socket.add(band);
           await socket.flush().timeout(const Duration(seconds: 10));
         }
-        socket.add([10, 10, 10]);
-        if (settings.cut) socket.add([29, 86, 0]);
+        socket.add([27, 100, 6]);
         await socket.flush().timeout(const Duration(seconds: 10));
+        if (settings.cut) {
+          socket.add([29, 86, 0]);
+          await socket.flush().timeout(const Duration(seconds: 10));
+        }
       }
       await socket.close().timeout(const Duration(seconds: 10));
       return true;
