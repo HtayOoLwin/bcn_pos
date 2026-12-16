@@ -73,6 +73,7 @@ class ShiftDialog extends StatefulWidget {
 
 class _ShiftDialogState extends State<ShiftDialog> {
   final _inputs = <String, TextEditingController>{};
+  final _openShiftFocus = FocusNode(debugLabel: 'Open Shift button');
   List<Map<String, dynamic>> _rows = [];
   Map<String, dynamic>? _summary;
   bool _busy = false;
@@ -101,6 +102,11 @@ class _ShiftDialogState extends State<ShiftDialog> {
       for (final mode in widget.setup.payments.toSet()) {
         _inputs[mode] = TextEditingController(text: '0.00');
       }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_busy && !_uncertain) {
+          _openShiftFocus.requestFocus();
+        }
+      });
     } else {
       _exchange = widget.exchange;
       _load();
@@ -110,6 +116,7 @@ class _ShiftDialogState extends State<ShiftDialog> {
 
   @override
   void dispose() {
+    _openShiftFocus.dispose();
     for (final input in _inputs.values) {
       input.dispose();
     }
@@ -622,7 +629,18 @@ class _ShiftDialogState extends State<ShiftDialog> {
                 const SizedBox(width: 8),
                 FilledButton.icon(
                   autofocus: widget.opening,
-                  style: FilledButton.styleFrom(backgroundColor: _accent, foregroundColor: Colors.white),
+                  focusNode: widget.opening ? _openShiftFocus : null,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: _accent,
+                    foregroundColor: Colors.white,
+                  ).copyWith(
+                    side: WidgetStateProperty.resolveWith<BorderSide?>((states) {
+                      if (widget.opening && states.contains(WidgetState.focused)) {
+                        return const BorderSide(color: blue, width: 2);
+                      }
+                      return null;
+                    }),
+                  ),
                   onPressed: _busy || _uncertain || (!widget.opening && _summary == null) ? null : _submit,
                   icon: !widget.opening && _submitting
                     ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
