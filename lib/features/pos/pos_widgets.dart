@@ -18,10 +18,13 @@ class PosHeader extends StatelessWidget {
     this.showExit = false,
     this.onExit,
     this.onCloseShift,
+    this.showPrinterSettings = false,
+    this.onPrinterSettings,
     this.exitLabel = 'Exit',
   });
   final Customer customer;
-  final VoidCallback? onCustomer, onExit, onCloseShift;
+  final VoidCallback? onCustomer, onExit, onCloseShift, onPrinterSettings;
+  final bool showPrinterSettings;
   final String branch, operatorLabel, exitLabel;
   final String? username, priceListLabel;
   final bool showCloseShift, showExit;
@@ -123,6 +126,25 @@ class PosHeader extends StatelessWidget {
                 style: const TextStyle(color: Colors.white70, fontSize: 12))),
           ],
         )),
+        if (showPrinterSettings) ...[
+          const SizedBox(width: 8),
+          SizedBox(
+            width: 44,
+            height: 44,
+            child: IconButton.outlined(
+              tooltip: 'Printer Settings',
+              onPressed: onPrinterSettings,
+              icon: const Icon(Icons.print_outlined, size: 22),
+              style: IconButton.styleFrom(
+                foregroundColor: Colors.white,
+                disabledForegroundColor: Colors.white54,
+                backgroundColor: Colors.white.withValues(alpha: 0.12),
+                side: const BorderSide(color: Colors.white70),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+            ),
+          ),
+        ],
         if (showCloseShift || onCloseShift != null || showExit || onExit != null)
           const SizedBox(width: 8),
         if (showCloseShift || onCloseShift != null) ...[
