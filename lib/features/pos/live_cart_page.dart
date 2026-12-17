@@ -86,8 +86,20 @@ class _LiveCartPageState extends State<LiveCartPage> {
     }
     if (!mounted) return;
     _catalog.localOnly = status == 'Offline';
-    if (_connectionStatus != status) {
+    final previous = _connectionStatus;
+    if (previous != status) {
       setState(() => _connectionStatus = status);
+    }
+    // Recover totals automatically after a verified server reconnection.
+    // Never replace a quote while the cashier is completing a payment.
+    if (status == 'Online' && !_busy && !_hasPendingPayment) {
+      if (previous != 'Online' || (_exchange == null && !_exchangeLoading)) {
+        unawaited(_loadExchange());
+      }
+      if (_cart.isNotEmpty && (previous != 'Online' ||
+          (!_previewLoading && _previewError != null))) {
+        _schedulePreview(immediate: true);
+      }
     }
   }
 
@@ -539,6 +551,14 @@ class _LiveCartPageState extends State<LiveCartPage> {
       _previewLoading = _cart.isNotEmpty;
     });
     if (_cart.isEmpty) return;
+    if (_serverOffline) {
+      setState(() {
+        _previewLoading = false;
+        _comparisonLoading = false;
+        _previewError = 'Offline · totals will refresh when ERPNext reconnects';
+      });
+      return;
+    }
     if (immediate) {
       _loadPreview(revision);
       return;
@@ -971,7 +991,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
     return false;
   }
 
-  bool get _canPay => !_busy && !_paymentChecking &&
+  bool get _canPay => !_busy && !_paymentChecking && !_serverOffline &&
       (_hasPendingPayment || (_holdsReady && _cart.isNotEmpty &&
         !_previewLoading && _previewError == null && _preview != null &&
         _customer.code.trim().isNotEmpty && widget.setup.openingEntry != null &&
