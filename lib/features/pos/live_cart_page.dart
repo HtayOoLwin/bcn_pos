@@ -45,6 +45,66 @@ class _LiveCartPageState extends State<LiveCartPage> {
       widget.setup.customer.isEmpty ? 'Customer not configured' : widget.setup.customer,
       '', widget.setup.currency, '', '');
 
+  // Check the actual authenticated ERPNext endpoint, not just Wi-Fi status.
+  Timer? _connectionTimer;
+  CancelToken? _connectionProbe;
+  String _connectionStatus = 'Checking';
+  bool get _serverOffline => _connectionStatus == 'Offline';
+
+  Future<void> _checkConnection() async {
+    if (!mounted || _connectionProbe != null) return;
+    final token = CancelToken();
+    _connectionProbe = token;
+    final timeout = Timer(const Duration(seconds: 5), () {
+      token.cancel('Connection probe timed out');
+    });
+    var status = 'Unavailable';
+    try {
+      final response = await widget.session.client.get<Map<String, dynamic>>(
+        'api/method/frappe.auth.get_logged_user',
+        cancelToken: token,
+        options: Options(receiveTimeout: const Duration(seconds: 5)),
+      );
+      status = response.data?['message'] == widget.session.user
+          ? 'Online' : 'Session expired';
+    } on DioException catch (error) {
+      final code = error.response?.statusCode;
+      if (code == 401 || code == 403) {
+        status = 'Session expired';
+      } else if (code == null && (error.type == DioExceptionType.connectionError ||
+          error.type == DioExceptionType.connectionTimeout ||
+          error.type == DioExceptionType.receiveTimeout ||
+          error.type == DioExceptionType.sendTimeout ||
+          error.type == DioExceptionType.cancel)) {
+        status = 'Offline';
+      }
+    } catch (_) {
+      // An unexpected response is not proof of a usable connection.
+    } finally {
+      timeout.cancel();
+      _connectionProbe = null;
+    }
+    if (!mounted) return;
+    _catalog.localOnly = status == 'Offline';
+    if (_connectionStatus != status) {
+      setState(() => _connectionStatus = status);
+    }
+  }
+
+  Widget _connectionIndicator() {
+    final online = _connectionStatus == 'Online';
+    final color = online ? green : _connectionStatus == 'Checking'
+        ? muted : const Color(0xffb45309);
+    return Tooltip(
+      message: 'Check ERPNext connection. Offline payment is not enabled yet.',
+      child: TextButton.icon(
+        onPressed: _checkConnection,
+        icon: Icon(online ? Icons.wifi : Icons.wifi_off, color: color, size: 16),
+        label: Text(_connectionStatus, style: TextStyle(color: color, fontSize: 12)),
+      ),
+    );
+  }
+
   bool _syncing = false;
   String _syncLabel = 'Preparing local catalog';
   final _suggestions = ValueNotifier<List<LiveItem>>([]);
@@ -224,6 +284,8 @@ class _LiveCartPageState extends State<LiveCartPage> {
   @override
   void initState() {
     super.initState();
+    _checkConnection();
+    _connectionTimer = Timer.periodic(const Duration(seconds: 10), (_) => _checkConnection());
     _loadDefaultCustomer();
     _loadExchange();
     _refreshPendingPayment();
@@ -300,6 +362,8 @@ class _LiveCartPageState extends State<LiveCartPage> {
 
   @override
   void dispose() {
+    _connectionTimer?.cancel();
+    _connectionProbe?.cancel('POS closed');
     _previewTimer?.cancel();
     _previewRevision++;
     _query.removeListener(_updateSuggestions);
@@ -1446,7 +1510,10 @@ class _LiveCartPageState extends State<LiveCartPage> {
               Row(children: [
                 if (_syncing) const SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2)),
                 const SizedBox(width: 6),
-                Expanded(child: Text(_syncLabel, style: const TextStyle(color: muted, fontSize: 12))),
+                Expanded(child: Text(_serverOffline
+                    ? (_catalog.local.ready ? 'Offline · Local catalog ready' : 'Offline · Local catalog unavailable or expired')
+                    : _syncLabel, style: const TextStyle(color: muted, fontSize: 12))),
+                _connectionIndicator(),
                 TextButton(onPressed: _syncing ? null : () => _syncCatalog(force: true), child: const Text('Sync items')),
               ]),
               const SizedBox(height: 10),
