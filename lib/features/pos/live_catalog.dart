@@ -52,6 +52,8 @@ class LiveCatalog {
   final AuthSession session;
   final PosBootstrap setup;
   late final LocalCatalog local = LocalCatalog(session, setup);
+  // Set only after a failed authenticated server connectivity probe.
+  bool localOnly = false;
   static const pageSize = 15;
   static const _cacheLifetime = Duration(seconds: 60);
   static const _cacheCapacity = 5000;
@@ -142,6 +144,11 @@ class LiveCatalog {
       } catch (error) {
         if (kDebugMode) debugPrint('POS_SCAN local_lookup_failed=${error.runtimeType}; online fallback');
       }
+    }
+    if (localOnly) {
+      throw FormatException(local.ready
+          ? 'Item could not be verified in the local catalog. Reconnect to ERPNext.'
+          : 'Local catalog unavailable or expired. Reconnect and sync items.');
     }
     final onlineWatch = Stopwatch()..start();
     final response = await session.client.get<Map<String, dynamic>>(
