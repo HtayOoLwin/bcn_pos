@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter/material.dart';
 import '../../core/theme.dart';
 import '../auth/auth_session.dart';
@@ -9,6 +10,91 @@ class LiveCustomerService {
   final AuthSession session;
   final String currency;
   static const pageSize = 30;
+  bool localOnly = false;
+  bool _syncing = false;
+  final _storage = const FlutterSecureStorage();
+  String get _cacheKey => 'bcn_pos_customers_v1:${jsonEncode([
+    session.client.options.baseUrl, session.user, currency,
+  ])}';
+
+  List<Customer> _cached = [];
+  DateTime? _cachedAt;
+  bool get cacheReady => _cachedAt != null &&
+      DateTime.now().difference(_cachedAt!) < const Duration(hours: 24);
+
+  Future<void> loadCache() async {
+    final raw = await _storage.read(key: _cacheKey);
+    if (raw == null) return;
+    final data = jsonDecode(raw);
+    if (data is! Map || data['rows'] is! List) {
+      throw const FormatException('Invalid local customer cache.');
+    }
+    final date = DateTime.parse(data['updated_at'].toString());
+    final rows = (data['rows'] as List).map((row) {
+      if (row is! Map || row['name'] is! String) {
+        throw const FormatException('Invalid cached customer.');
+      }
+      return _parse(row);
+    }).toList();
+    _cached = rows;
+    _cachedAt = date;
+  }
+
+  Future<void> syncCache({bool force = false}) async {
+    if (_syncing) return;
+    _syncing = true;
+    try {
+      await loadCache();
+      if ((cacheReady && !force) || localOnly) return;
+      final rows = <Map<String, dynamic>>[];
+      var after = '';
+      final started = DateTime.now();
+      while (true) {
+        final response = await session.client.get<Map<String, dynamic>>(
+          'api/resource/Customer',
+          queryParameters: {
+            'fields': jsonEncode(['name', 'customer_name', 'mobile_no', 'customer_group', 'default_currency']),
+            'filters': jsonEncode([['disabled', '=', 0], ['name', '>', after]]),
+            'order_by': 'name asc',
+            'limit_page_length': 200,
+          },
+        );
+        final page = response.data?['data'];
+        if (page is! List) {
+          throw const FormatException('Invalid customer sync response.');
+        }
+        if (page.isEmpty) break;
+        for (final raw in page) {
+          if (raw is! Map || raw['name'] is! String || raw['name'] == '') {
+            throw const FormatException('Invalid customer sync row.');
+          }
+          rows.add(Map<String, dynamic>.from(raw));
+        }
+        final next = rows.last['name'] as String;
+        if (next == after) {
+          throw const FormatException('Customer sync cursor did not advance.');
+        }
+        after = next;
+      }
+      if (rows.map((row) => row['name']).toSet().length != rows.length) {
+        throw const FormatException('Duplicate customer codes in cache.');
+      }
+      await _storage.write(key: _cacheKey, value: jsonEncode({
+        'updated_at': started.toIso8601String(), 'rows': rows,
+      }));
+      _cached = rows.map(_parse).toList();
+      _cachedAt = started;
+    } finally {
+      _syncing = false;
+    }
+  }
+
+  List<Customer> _localCustomers() {
+    if (!cacheReady) {
+      throw const FormatException('Customer cache unavailable or expired. Reconnect and sync customers.');
+    }
+    return _cached;
+  }
 
   Customer _parse(Map<dynamic, dynamic> row) => Customer(
     row['name']?.toString() ?? '',
@@ -22,6 +108,13 @@ class LiveCustomerService {
 
   Future<List<Customer>> search(String term, {int offset = 0}) async {
     final query = term.trim();
+    if (localOnly) {
+      final key = query.toLowerCase();
+      return _localCustomers().where((row) =>
+        row.code.toLowerCase().contains(key) ||
+        row.name.toLowerCase().contains(key) ||
+        row.phone.contains(query)).skip(offset).take(pageSize).toList();
+    }
     final response = await session.client.get<Map<String, dynamic>>(
       'api/resource/Customer',
       queryParameters: {
@@ -49,6 +142,12 @@ class LiveCustomerService {
   Future<Customer?> findUniqueExact(String term) async {
     final query = term.trim();
     if (query.isEmpty) return null;
+    if (localOnly) {
+      final rows = _localCustomers().where((row) =>
+        row.code.toLowerCase() == query.toLowerCase() ||
+        row.phone.trim() == query).take(2).toList();
+      return rows.length == 1 ? rows.single : null;
+    }
     final response = await session.client.get<Map<String, dynamic>>(
       'api/resource/Customer',
       queryParameters: {
@@ -77,6 +176,10 @@ class LiveCustomerService {
 
   Future<Customer?> getDefault(String code) async {
     if (code.isEmpty) return null;
+    if (localOnly) {
+      final rows = _localCustomers().where((row) => row.code == code).toList();
+      return rows.length == 1 ? rows.single : null;
+    }
     final response = await session.client.get<Map<String, dynamic>>(
       'api/resource/Customer/${Uri.encodeComponent(code)}',
     );
