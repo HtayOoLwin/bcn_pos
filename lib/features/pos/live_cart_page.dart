@@ -91,6 +91,9 @@ class _LiveCartPageState extends State<LiveCartPage> {
     if (previous != status) {
       setState(() => _connectionStatus = status);
     }
+    if (status == 'Offline' && previous != 'Offline') {
+      unawaited(_loadExchange());
+    }
     // Recover totals automatically after a verified server reconnection.
     // Never replace a quote while the cashier is completing a payment.
     if (status == 'Online' && !_busy && !_hasPendingPayment) {
@@ -237,13 +240,27 @@ class _LiveCartPageState extends State<LiveCartPage> {
       _exchangeError = null;
     });
     try {
-      final exchange = await LiveExchange.load(widget.session);
+      final exchange = _serverOffline
+          ? await LiveExchange.loadCached(widget.session, widget.setup.company)
+          : await LiveExchange.load(widget.session, company: widget.setup.company);
+      if (exchange == null) {
+        throw const FormatException('No valid cached exchange rate.');
+      }
       if (mounted) setState(() => _exchange = exchange);
     } catch (_) {
+      LiveExchange? cached;
+      if (_serverOffline) {
+        try {
+          cached = await LiveExchange.loadCached(widget.session, widget.setup.company);
+        } catch (_) {
+          // Missing or unreadable cache is not a valid exchange rate.
+        }
+      }
       if (mounted) {
         setState(() {
-          _exchange = null;
-          _exchangeError = 'USD/KHR exchange rate unavailable. Check ERPNext Currency Exchange.';
+          _exchange = cached;
+          _exchangeError = cached == null
+              ? 'USD/KHR exchange rate unavailable. Check ERPNext Currency Exchange.' : null;
         });
       }
     } finally {
