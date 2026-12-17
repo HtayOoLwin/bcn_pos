@@ -86,6 +86,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
     }
     if (!mounted) return;
     _catalog.localOnly = status == 'Offline';
+    _customerService.localOnly = status == 'Offline';
     final previous = _connectionStatus;
     if (previous != status) {
       setState(() => _connectionStatus = status);
@@ -93,6 +94,9 @@ class _LiveCartPageState extends State<LiveCartPage> {
     // Recover totals automatically after a verified server reconnection.
     // Never replace a quote while the cashier is completing a payment.
     if (status == 'Online' && !_busy && !_hasPendingPayment) {
+      if (previous != 'Online' || !_customerService.cacheReady) {
+        unawaited(_syncCustomers());
+      }
       if (previous != 'Online' || (_exchange == null && !_exchangeLoading)) {
         unawaited(_loadExchange());
       }
@@ -115,6 +119,19 @@ class _LiveCartPageState extends State<LiveCartPage> {
         label: Text(_connectionStatus, style: TextStyle(color: color, fontSize: 12)),
       ),
     );
+  }
+
+  bool _customerSyncing = false;
+  Future<void> _syncCustomers({bool force = false}) async {
+    if (!mounted || _customerSyncing) return;
+    setState(() => _customerSyncing = true);
+    try {
+      await _customerService.syncCache(force: force);
+    } catch (error) {
+      debugPrint('POS customer cache sync: ${error.runtimeType}');
+    } finally {
+      if (mounted) setState(() => _customerSyncing = false);
+    }
   }
 
   bool _syncing = false;
@@ -296,6 +313,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
   @override
   void initState() {
     super.initState();
+    unawaited(_syncCustomers());
     _checkConnection();
     _connectionTimer = Timer.periodic(const Duration(seconds: 10), (_) => _checkConnection());
     _loadDefaultCustomer();
@@ -1534,7 +1552,9 @@ class _LiveCartPageState extends State<LiveCartPage> {
                     ? (_catalog.local.ready ? 'Offline · Local catalog ready' : 'Offline · Local catalog unavailable or expired')
                     : _syncLabel, style: const TextStyle(color: muted, fontSize: 12))),
                 _connectionIndicator(),
-                TextButton(onPressed: _syncing ? null : () => _syncCatalog(force: true), child: const Text('Sync items')),
+                TextButton(onPressed: _customerSyncing || _serverOffline ? null : () => _syncCustomers(force: true),
+                  child: Text(_customerSyncing ? 'Syncing customers…' : _customerService.cacheReady ? 'Customers ready' : 'Sync customers')),
+                TextButton(onPressed: _syncing || _serverOffline ? null : () => _syncCatalog(force: true), child: const Text('Sync items')),
               ]),
               const SizedBox(height: 10),
               Expanded(child: LayoutBuilder(
