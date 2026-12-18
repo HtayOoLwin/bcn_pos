@@ -169,7 +169,8 @@ for row in page:
 result = {"status": "Ready", "request_id": request_id, "customer": customer.name,
     "pos_profile": profile.name, "opening_entry": opening.name, "currency": expected_currency,
     "posting_date": posting_date, "posting_time": posting_time, "price_list": price_list,
-    "next_after": page[-1].name if page else after, "done": len(page) < page_size,
+    # A short page is not proof of exhaustion (a lower server cap is possible).
+    "next_after": page[-1].name if page else after, "done": not page,
     "rows": [], "policy": None,
     "total_items": total_items, "scanned_items": len(page), "page_size": page_size,
     "excluded_promotion_items": excluded_promotion_items, "promotion_rules": promotion_rules}

@@ -2,6 +2,26 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:bcn_pos/features/pos/offline_sync_progress.dart';
 
 void main() {
+  test('requested, accepted, checked and eligible batch counts are distinct', () {
+    const progress = OfflineSyncProgress(processed: 500, total: 1000,
+      pages: 1, batchSize: 500, serverBatchSize: 500,
+      scannedThisPage: 500, eligibleThisPage: 100);
+    expect(progress.label, contains('Requested batch 500'));
+    expect(progress.label, contains('Server batch 500'));
+    expect(progress.label, contains('500 checked, 100 eligible'));
+    const capped = OfflineSyncProgress(processed: 100, total: 1000,
+      pages: 1, batchSize: 500, serverBatchSize: 100, scannedThisPage: 100,
+      eligibleThisPage: 80);
+    expect(capped.label, contains('Server batch 100'));
+    expect(capped.label, contains('100 checked, 80 eligible'));
+  });
+
+  test('old API does not invent the server batch cap', () {
+    const progress = OfflineSyncProgress(processed: 100, total: 1000,
+      pages: 1, batchSize: 500, scannedThisPage: 100);
+    expect(progress.label, contains('Server batch not reported'));
+  });
+
   test('adaptive batch sizes decrease to 25 without going below it', () {
     expect(OfflinePriceBatch.sizes, [500, 250, 125, 50, 25]);
     for (var i = 0; i < OfflinePriceBatch.sizes.length - 1; i++) {

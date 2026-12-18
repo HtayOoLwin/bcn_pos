@@ -14,8 +14,9 @@ class OfflinePriceBatch {
 /// The first-page total is informational; only the committed cache is Ready.
 class OfflineSyncProgress {
   const OfflineSyncProgress({this.processed, this.total, this.pages = 0,
-    this.batchSize, this.retrying = false});
-  final int? processed, total, batchSize;
+    this.batchSize, this.serverBatchSize, this.scannedThisPage,
+    this.eligibleThisPage, this.retrying = false});
+  final int? processed, total, batchSize, serverBatchSize, scannedThisPage, eligibleThisPage;
   final int pages;
   final bool retrying;
 
@@ -35,7 +36,14 @@ class OfflineSyncProgress {
   }
 
   String get label {
-    final batch = batchSize == null ? '' : ' · ${retrying ? 'Retrying with batch' : 'Requested batch'} $batchSize';
+    final batch = batchSize == null ? '' : [
+      ' · ${retrying ? 'Retrying with batch' : 'Requested batch'} $batchSize',
+      if (serverBatchSize != null) ' · Server batch $serverBatchSize',
+      if (pages > 0 && serverBatchSize == null && !retrying)
+        ' · Server batch not reported',
+      if (scannedThisPage != null) ' · Last page: $scannedThisPage checked',
+      if (eligibleThisPage != null) ', $eligibleThisPage eligible',
+    ].join();
     final format = NumberFormat.decimalPattern('en_US');
     final done = processed;
     final count = total;

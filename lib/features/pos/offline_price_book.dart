@@ -506,10 +506,19 @@ class OfflinePriceBookService {
       }
       onProgress?.call(prices.length);
       pages++;
+      final serverBatch = data['page_size'];
       onScanProgress?.call(OfflineSyncProgress(
-        processed: processed, total: total, pages: pages, batchSize: pageSize));
-      if (data['done'] == true) break;
+        processed: processed, total: total, pages: pages, batchSize: pageSize,
+        serverBatchSize: serverBatch is int && serverBatch > 0 ? serverBatch : null,
+        scannedThisPage: scanned is int && scanned >= 0 ? scanned : null,
+        eligibleThisPage: (data['rows'] as List).length));
       final next = data['next_after'] as String;
+      // Older APIs may claim "done" on a short but nonempty page. Confirm
+      // exhaustion using the next cursor; never commit an incomplete book.
+      if (data['done'] == true && next == after &&
+          (data['rows'] as List).isEmpty && (scanned == null || scanned == 0)) {
+        break;
+      }
       if (next.isEmpty || next == after) {
         throw const FormatException('Offline price book cursor did not advance.');
       }
