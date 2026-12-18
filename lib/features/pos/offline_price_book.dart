@@ -30,6 +30,21 @@ class OfflinePriceBook {
     return excluded is List && excluded.contains(code);
   }
 
+  Map? _promotion(String code, String uom, int qty) {
+    final quotes = policy['promotion_quotes'];
+    if (quotes is! Map) return null;
+    final entry = quotes[code];
+    if (entry is! Map || entry['uom'] != uom || entry['quantities'] is! Map) return null;
+    final value = (entry['quantities'] as Map)[qty.toString()];
+    return value is Map ? value : null;
+  }
+
+  Decimal? preparedRate(String code, String uom, int qty) {
+    if (!requiresPromotionQuote(code)) return prices[(code, uom)];
+    final entry = _promotion(code, uom, qty);
+    return entry == null ? null : number(entry['rate']);
+  }
+
   bool validAt(DateTime now) {
     final age = now.difference(receivedAt);
     if (age.isNegative || age >= lifetime) return false;
@@ -80,6 +95,41 @@ class OfflinePriceBook {
         number(policy['conversion_rate']) <= Decimal.zero ||
         number(policy['rounding_increment']) < Decimal.zero) {
       throw const FormatException('Invalid offline price book policy.');
+    }
+    final promotions = policy['promotion_quotes'];
+    if (promotions != null) {
+      final excluded = policy['excluded_promotion_items'];
+      if (promotions is! Map || excluded is! List || promotions.length > 3) {
+        throw const FormatException('Invalid promotion quotes.');
+      }
+      for (final entry in promotions.entries) {
+        final code = entry.key;
+        final info = entry.value;
+        if (code is! String || !excluded.contains(code) || info is! Map ||
+            info['uom'] is! String || info['quantities'] is! Map) {
+          throw const FormatException('Invalid promotion item.');
+        }
+        for (final row in (info['quantities'] as Map).entries) {
+          final qty = int.tryParse(row.key.toString());
+          final value = row.value;
+          if (qty == null || qty < 1 || qty > 12 || value is! Map ||
+              number(value['rate']) <= Decimal.zero ||
+              number(value['conversion_rate']) != number(policy['conversion_rate']) ||
+              value['free_rows'] is! List ||
+              (value['free_rows'] as List).length > 1) {
+            throw const FormatException('Invalid promotion quantity.');
+          }
+          for (final free in value['free_rows'] as List) {
+            if (free is! Map || free['item_code'] != code || free['uom'] != info['uom'] ||
+                free['qty'] is! int || (free['qty'] as int) <= 0 ||
+                free['rate'] != 0 || free['amount'] != 0 || free['net_amount'] != 0 ||
+                free['conversion_factor'] != 1 || free['discount_percentage'] is! num ||
+                free['discount_amount'] is! num || free.length != 9) {
+              throw const FormatException('Invalid free item snapshot.');
+            }
+          }
+        }
+      }
     }
     for (final mode in policy['modes'] as List) {
       final info = (policy['mode_details'] as Map)[mode];
@@ -158,6 +208,8 @@ class OfflinePriceBook {
       final precision = currency == 'KHR' ? 0 : 2;
       final lines = <Map<String, dynamic>>[];
       final seen = <(String, String)>{};
+      final freeRows = <Map<String, dynamic>>[];
+      var hasPromotion = false;
       var subtotal = Decimal.zero;
       for (final raw in cart) {
         if (raw is! Map || raw['item_code'] is! String || raw['uom'] is! String ||
@@ -168,9 +220,16 @@ class OfflinePriceBook {
         final uom = raw['uom'] as String;
         final qty = raw['qty'] as int;
         if (requiresPromotionQuote(code)) {
-          throw FormatException('Promotion item $code requires a verified exact online cart quote.');
+          final entry = _promotion(code, uom, qty);
+          if (entry == null || hasPromotion || (policy['taxes'] as List).isNotEmpty) {
+            throw FormatException('Promotion item $code requires a verified exact online cart quote for this quantity or combination.');
+          }
+          hasPromotion = true;
+          for (final free in entry['free_rows'] as List) {
+            freeRows.add(Map<String, dynamic>.from(free as Map));
+          }
         }
-        final unit = prices[(code, uom)];
+        final unit = preparedRate(code, uom, qty);
         if (unit == null) {
           throw FormatException('Missing prepared price: $code ($uom) in $currency.');
         }
@@ -187,6 +246,8 @@ class OfflinePriceBook {
           'net_amount': amount.toString(), 'discount_percentage': 0,
           'discount_amount': 0, 'conversion_factor': 1});
       }
+      // ERPNext appends generated free rows after the purchased rows.
+      lines.addAll(freeRows);
       final taxes = <Map<String, dynamic>>[];
       var grand = subtotal;
       for (final raw in policy['taxes'] as List) {
@@ -682,6 +743,7 @@ class OfflinePriceBookService {
             'opening_entry': setup.openingEntry, 'customer': customer,
             'after': after, 'page_size': pageSize,
             'check_revision': checkRevision ? 1 : 0,
+            'include_promotion_quotes': 1,
             'price_sync_mode': requestedMode},
           options: Options(contentType: Headers.jsonContentType,
             receiveTimeout: const Duration(seconds: 60)),
@@ -826,7 +888,13 @@ class OfflinePriceBookService {
         scannedThisPage: scanned is int && scanned >= 0 ? scanned : null,
         eligibleThisPage: (data['rows'] as List).length,
         resumed: resumed, checkpointEnabled: revision != null, pricingMode: actualMode));
-      if (eof) break;
+      if (eof) {
+        if (policy != null && data['promotion_quotes'] != null && revision != null) {
+          policy = {...policy, 'promotion_quotes': data['promotion_quotes']};
+          OfflinePriceBook.validatePolicy(policy, currency);
+        }
+        break;
+      }
       after = next;
     }
     if (!continueSync()) return 0;
