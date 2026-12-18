@@ -1,6 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:bcn_pos/features/pos/offline_checkout_service.dart';
 
+import 'package:decimal/decimal.dart';
+import 'package:bcn_pos/features/pos/live_cart_page.dart';
+
 void main() {
   final received = DateTime.utc(2026, 12, 18, 2, 30);
 
@@ -22,5 +25,40 @@ void main() {
   test('rejects a quote when the server posting date changes', () {
     final quote = quoteAt(DateTime.utc(2026, 12, 18, 23, 55));
     expect(quote.postingTime(received.add(const Duration(minutes: 6))), isNull);
+  });
+
+  group('promotion preview rates', () {
+    final requested = [
+      {'item_code': 'LOAD-000002', 'uom': 'Nos', 'qty': 5},
+    ];
+    final paid = {
+      ...requested.single, 'rate': 2, 'amount': 10,
+    };
+    final free = {
+      ...requested.single, 'qty': 1, 'rate': 0, 'amount': 0,
+    };
+
+    test('keeps paid rate when ERPNext adds same-item free row', () {
+      final rates = verifiedPreviewRates(requested, [paid, free]);
+      expect(rates[('LOAD-000002', 'Nos')], Decimal.fromInt(2));
+      expect(rates.length, 1);
+    });
+
+    test('normal cart still works without promotion', () {
+      expect(verifiedPreviewRates(requested, [paid]).values.single,
+          Decimal.fromInt(2));
+    });
+
+    test('rejects changed purchased quantity', () {
+      expect(() => verifiedPreviewRates(requested, [{...paid, 'qty': 6}]),
+          throwsFormatException);
+    });
+
+    test('rejects unexpected charged or unrelated extra rows', () {
+      expect(() => verifiedPreviewRates(requested, [paid, {...free, 'amount': 1}]),
+          throwsFormatException);
+      expect(() => verifiedPreviewRates(requested, [paid, {...free, 'item_code': 'OTHER'}]),
+          throwsFormatException);
+    });
   });
 }
