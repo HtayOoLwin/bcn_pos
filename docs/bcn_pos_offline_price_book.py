@@ -1,5 +1,6 @@
 # API Server Script: bcn_pos_offline_price_book / Allow Guest = No
 # Read-only, paginated ERPNext price book for a particular customer and shift.
+# Optional bounded same-item promotion quotes are prepared at EOF, once per book.
 # Deliberately supports only unconditional stock-UOM rates and simple
 # exclusive On Net Total taxes. Complex transactions still need exact quotes.
 user = frappe.session.user
@@ -73,6 +74,8 @@ if customer.disabled:
 # Do not disable Pricing Rules in ERPNext or on the invoice.
 excluded_promotion_items = []
 promotion_rules = []
+promotion_candidates = {}
+promotion_target_counts = {}
 for entry in frappe.get_all("Pricing Rule", filters={"disable": 0, "selling": 1},
         fields=["name"], order_by="name asc", limit_page_length=0):
     rule = frappe.get_doc("Pricing Rule", entry.name)
@@ -87,6 +90,14 @@ for entry in frappe.get_all("Pricing Rule", filters={"disable": 0, "selling": 1}
     for target in rule.get("items"):
         if not target.item_code:
             frappe.throw("Offline price book cannot isolate empty Item Code in " + rule.name)
+        promotion_target_counts[target.item_code] = promotion_target_counts.get(target.item_code, 0) + 1
+        if (rule.get("is_recursive") and rule.get("round_free_qty")
+            and not rule.get("dont_enforce_free_item_qty") and not rule.get("coupon_code_based")
+            and frappe.utils.flt(rule.get("free_item_rate")) == 0
+            and frappe.utils.flt(rule.get("free_qty")) > 0
+            and frappe.utils.flt(rule.get("recurse_for")) > 0
+            and len(rule.get("items")) == 1):
+            promotion_candidates[target.item_code] = target.get("uom") or ""
         if target.item_code not in excluded_promotion_items:
             excluded_promotion_items.append(target.item_code)
     promotion_rules.append({"name": rule.name, "modified": str(rule.modified)})
@@ -390,4 +401,101 @@ if items:
         "rounding_increment": fraction, "modes": cash_modes,
         "mode_details": {mode: mode_details[mode] for mode in cash_modes}, "taxes": taxes,
         "excluded_promotion_items": excluded_promotion_items}
+# An opt-in bounded ladder uses actual ERPNext calculations, not a guessed
+# formula (currency, qty thresholds, dates and rounding can change eligibility).
+# No documents are inserted. Each supported quantity is separately verified.
+# Limit work at EOF; unprepared codes/quantities continue to require exact quotes.
+if not page and frappe.utils.cint(frappe.form_dict.get("include_promotion_quotes")):
+    promotion_quotes = {}
+    prepared_codes = 0
+    for code in excluded_promotion_items:
+        if prepared_codes >= 3:
+            break
+        if code not in promotion_candidates or promotion_target_counts.get(code) != 1:
+            continue
+        eligible_filter = dict(filters)
+        eligible_filter["name"] = code
+        eligible_item = frappe.get_list("Item", filters=eligible_filter,
+            fields=["name", "stock_uom", "sales_uom"], limit_page_length=1)
+        if not eligible_item:
+            continue
+        uom = eligible_item[0].stock_uom
+        if (promotion_candidates[code] and promotion_candidates[code] != uom
+            or eligible_item[0].sales_uom and eligible_item[0].sales_uom != uom):
+            continue
+        item = frappe.get_doc("Item", code)
+        item.check_permission("read")
+        if item.get("taxes") or frappe.db.exists("Product Bundle", {"new_item_code": code}):
+            continue
+        # Bound the number of attempted probes, even when a rule is unsupported.
+        prepared_codes += 1
+        quantities = {}
+        for qty in range(1, 13):
+            try:
+                probe = frappe.get_doc({
+                    "doctype": "POS Invoice", "is_pos": 1, "company": profile.company,
+                    "pos_profile": profile.name, "customer": customer.name,
+                    "posting_date": posting_date, "posting_time": posting_time,
+                    "set_posting_time": 1, "currency": profile.currency,
+                    "selling_price_list": profile.selling_price_list,
+                    "set_warehouse": profile.warehouse,
+                    "custom_bcn_payment_request_id": request_id
+                })
+                probe.check_permission("create")
+                probe.check_permission("submit")
+                probe.append("items", {"item_code": code, "uom": uom,
+                    "qty": qty, "warehouse": profile.warehouse})
+                probe.set_missing_values()
+                probe.calculate_taxes_and_totals()
+                if (probe.currency != expected_currency or probe.selling_price_list != price_list
+                    or probe.taxes or frappe.utils.flt(probe.discount_amount)
+                    or frappe.utils.flt(probe.additional_discount_percentage)
+                    or len(probe.items) not in (1, 2)):
+                    continue
+                paid = probe.items[0]
+                unit = frappe.utils.flt(paid.rate)
+                amount = frappe.utils.flt(paid.amount)
+                precision = 0 if expected_currency == "KHR" else 2
+                if (paid.item_code != code or paid.uom != uom or frappe.utils.flt(paid.qty) != qty
+                    or paid.get("is_free_item") or unit <= 0
+                    or frappe.utils.flt(unit, precision) != unit
+                    or amount != frappe.utils.flt(unit * qty, precision)
+                    or frappe.utils.flt(paid.net_amount) != amount
+                    or frappe.utils.flt(paid.conversion_factor) != 1
+                    or frappe.utils.flt(paid.discount_percentage) or frappe.utils.flt(paid.discount_amount)
+                    or paid.get("item_tax_template")
+                    or frappe.utils.flt(probe.total) != amount
+                    or frappe.utils.flt(probe.grand_total) != amount):
+                    continue
+                probe_conversion = frappe.utils.flt(probe.conversion_rate)
+                payable = frappe.utils.flt(probe.rounded_total or probe.grand_total)
+                probe_base = frappe.utils.flt(probe.base_rounded_total or probe.base_grand_total, 2)
+                if (payable != amount or probe_conversion <= 0
+                    or (expected_currency == "USD" and probe_conversion != 1)
+                    or (expected_currency == "KHR" and abs(probe_conversion * rate - 1) > 0.00001)
+                    or probe_base != frappe.utils.flt(payable * probe_conversion, 2)
+                    or probe_base != frappe.utils.flt(payable if expected_currency == "USD" else payable / rate, 2)):
+                    continue
+                free_rows = []
+                if len(probe.items) == 2:
+                    free = probe.items[1]
+                    free_qty = frappe.utils.flt(free.qty)
+                    if (free.item_code != code or free.uom != uom or not free.get("is_free_item")
+                        or free_qty <= 0 or free_qty != frappe.utils.cint(free_qty)
+                        or frappe.utils.flt(free.rate) or frappe.utils.flt(free.amount)
+                        or frappe.utils.flt(free.net_amount) or free.get("item_tax_template")
+                        or frappe.utils.flt(free.conversion_factor) != 1):
+                        continue
+                    free_rows.append({"item_code": code, "uom": uom,
+                        "qty": frappe.utils.cint(free_qty), "rate": 0, "amount": 0,
+                        "net_amount": 0, "conversion_factor": 1,
+                        "discount_percentage": frappe.utils.flt(free.discount_percentage),
+                        "discount_amount": frappe.utils.flt(free.discount_amount)})
+                quantities[str(qty)] = {"rate": unit, "free_rows": free_rows, "conversion_rate": probe_conversion}
+            except Exception:
+                # Unsupported or failed probe must never authorize offline cash.
+                continue
+        if quantities:
+            promotion_quotes[code] = {"uom": uom, "quantities": quantities}
+    result["promotion_quotes"] = promotion_quotes
 frappe.response["message"] = result
