@@ -100,11 +100,11 @@ class OfflineCheckoutService {
     final requested = jsonDecode(items);
     if (quote.total <= Decimal.zero || quote.rate <= Decimal.zero ||
         quote.total != Decimal.parse(snapshot['payable'].toString()) ||
-        rows is! List || requested is! List || rows.length != requested.length ||
+        rows is! List || requested is! List || rows.length < requested.length ||
         snapshot['taxes'] is! List || quote.modes.isEmpty) {
       throw const FormatException('Incomplete offline pricing snapshot.');
     }
-    for (var i = 0; i < rows.length; i++) {
+    for (var i = 0; i < requested.length; i++) {
       final row = rows[i];
       final original = requested[i];
       if (row is! Map || original is! Map ||
@@ -112,6 +112,18 @@ class OfflineCheckoutService {
           row['uom'] != original['uom'] ||
           row['qty'] != original['qty']) {
         throw const FormatException('Offline quote does not match the cart.');
+      }
+    }
+    // Allow only appended, zero-value same-item promotion rows.
+    for (final raw in rows.skip(requested.length)) {
+      if (raw is! Map ||
+          !requested.any((original) => original is Map &&
+              original['item_code'] == raw['item_code'] &&
+              original['uom'] == raw['uom']) ||
+          Decimal.parse(raw['qty'].toString()) <= Decimal.zero ||
+          ['rate', 'amount', 'net_amount'].any((field) =>
+              Decimal.parse(raw[field].toString()) != Decimal.zero)) {
+        throw const FormatException('Unsupported additional promotion row.');
       }
     }
     for (final mode in quote.modes) {
