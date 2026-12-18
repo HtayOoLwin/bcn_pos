@@ -421,6 +421,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
     super.initState();
     widget.session.client.interceptors.add(_testNetworkGuard);
     unawaited(_syncCustomers());
+    unawaited(_restoreInitialPrices());
     _checkConnection();
     _connectionTimer = Timer.periodic(const Duration(seconds: 10), (_) => _checkConnection());
     _loadDefaultCustomer();
@@ -1205,6 +1206,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
   late final _offlineCheckout = OfflineCheckoutService(widget.session, widget.setup);
   late final _offlinePrices = OfflinePriceBookService(widget.session, widget.setup);
   final _pricingWanted = <(String, String)>{};
+  final _pricingForce = <(String, String)>{};
   bool _pricingSyncing = false;
   final _pricingErrors = <(String, String), String>{};
   final _pricingCounts = <(String, String), int>{};
@@ -1220,13 +1222,38 @@ class _LiveCartPageState extends State<LiveCartPage> {
         ? LivePaymentService.describe(error) : error.toString();
   }
 
+  Future<void> _restoreInitialPrices() async {
+    final scopes = <(String, String)>{
+      (_customer.code, _primaryCurrency), ('Walk In USD', 'USD'), ('Walk In KHR', 'KHR'),
+    };
+    for (final scope in scopes) {
+      if (!mounted) return;
+      await _restoreLocalPrice(scope.$1, scope.$2);
+    }
+  }
+
+  Future<void> _restoreLocalPrice(String customer, String currency) async {
+    if (customer.isEmpty || !LiveExchange.supports(currency)) return;
+    final restored = await _offlinePrices.restore(customer, currency);
+    if (!mounted || restored == null) return;
+    setState(() {});
+    if (_serverOffline && !_busy && _cart.isNotEmpty) {
+      _schedulePreview(immediate: true);
+    }
+  }
+
   void _queueOfflinePricing({bool includePresets = false, bool force = false}) {
-    if (!mounted || _connectionStatus != 'Online') return;
+    if (!mounted) return;
+    if (_connectionStatus != 'Online') {
+      unawaited(_restoreLocalPrice(_customer.code, _primaryCurrency));
+      return;
+    }
     void add(String customer, String currency) {
       if (customer.isNotEmpty && LiveExchange.supports(currency) &&
           _pricingActive != (customer, currency) &&
           (force || _offlinePrices.book(customer, currency) == null)) {
         _pricingWanted.add((customer, currency));
+        if (force) _pricingForce.add((customer, currency));
       }
     }
     add(_customer.code, _primaryCurrency);
@@ -1244,6 +1271,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
       while (mounted && _connectionStatus == 'Online' && _pricingWanted.isNotEmpty) {
         final next = _pricingWanted.first;
         _pricingWanted.remove(next);
+        final forceRefresh = _pricingForce.remove(next);
         setState(() {
           _pricingActive = next;
           _pricingCounts[next] = 0;
@@ -1252,6 +1280,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
         });
         try {
           final count = await _offlinePrices.sync(next.$1, next.$2,
+            forceRefresh: forceRefresh,
             continueSync: () => mounted && _connectionStatus == 'Online',
             onProgress: (count) {
               if (mounted) setState(() => _pricingCounts[next] = count);
@@ -1420,6 +1449,8 @@ class _LiveCartPageState extends State<LiveCartPage> {
               (cached.policy['excluded_promotion_items'] as List).isNotEmpty)
             'Promotion items needing exact quote: ${(cached.policy['excluded_promotion_items'] as List).join(', ')}',
           if (isReady) '100% complete',
+          if (isReady && _offlinePrices.loadedFromDisk(scope.$1, scope.$2))
+            'Restored from local storage · no download needed',
           if (!isReady) 'Expired: reconnect and sync prices',
         ] else if (!active && !queued)
           '$count received · no complete price book in this session',
@@ -1504,10 +1535,10 @@ class _LiveCartPageState extends State<LiveCartPage> {
 
   void _syncOfflineData() {
     if (!_canSyncOfflineData) return;
-    unawaited(_syncCatalog(force: true));
+    unawaited(_syncCatalog());
     unawaited(_syncCustomers(force: true));
     unawaited(_loadExchange());
-    _queueOfflinePricing(includePresets: true, force: true);
+    _queueOfflinePricing(includePresets: true);
     if (_cart.isNotEmpty) unawaited(_prepareOfflineQuote(_previewRevision));
   }
 
@@ -1516,6 +1547,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
     await showDialog<void>(context: context, builder: (_) => OfflineDataDialog(
       readChecks: _offlineDataChecks, canSync: () => _canSyncOfflineData,
       onSync: _syncOfflineData,
+      onRefreshPrices: () => _queueOfflinePricing(includePresets: true, force: true),
       isTestOffline: () => _testOffline,
       canToggleTestOffline: () => _canToggleTestOffline,
       onToggleTestOffline: _toggleTestOffline,

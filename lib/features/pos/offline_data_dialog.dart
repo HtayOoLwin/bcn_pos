@@ -16,12 +16,12 @@ class OfflineDataCheck {
 
 class OfflineDataDialog extends StatefulWidget {
   const OfflineDataDialog({super.key, required this.readChecks,
-    required this.canSync, required this.onSync,
+    required this.canSync, required this.onSync, required this.onRefreshPrices,
     required this.isTestOffline, required this.canToggleTestOffline,
     required this.onToggleTestOffline});
   final List<OfflineDataCheck> Function() readChecks;
   final bool Function() canSync;
-  final VoidCallback onSync;
+  final VoidCallback onSync, onRefreshPrices;
   final bool Function() isTestOffline, canToggleTestOffline;
   final VoidCallback onToggleTestOffline;
 
@@ -134,6 +134,22 @@ class _OfflineDataDialogState extends State<OfflineDataDialog> {
       actions: [
         OutlinedButton.icon(onPressed: () => _copy(checks),
           icon: const Icon(Icons.copy, size: 17), label: Text(_copied ? 'Copied' : 'Copy details')),
+        OutlinedButton.icon(
+          onPressed: widget.canSync() ? () async {
+            final confirmed = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
+              title: const Text('Refresh all prices?'),
+              content: const Text('This re-downloads the selected customer and preset price books. Each book is unavailable while it is being refreshed; use a verified quote if needed.'),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+                FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Refresh')),
+              ],
+            ));
+            if (confirmed == true && mounted && widget.canSync()) {
+              widget.onRefreshPrices();
+              setState(() => _copied = false);
+            }
+          } : null,
+          icon: const Icon(Icons.refresh), label: const Text('Full price refresh')),
         TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close')),
         FilledButton.icon(onPressed: widget.canSync() ? () {
           widget.onSync();
