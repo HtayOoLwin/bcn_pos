@@ -1100,10 +1100,12 @@ class _LiveCartPageState extends State<LiveCartPage> {
   Future<void> _refreshOfflineQueue() async {
     try {
       final rows = await _offlineCheckout.store.pending();
-      if (mounted) setState(() {
-        _offlineRows = rows;
-        _offlineQueueReady = true;
-      });
+      if (mounted) {
+        setState(() {
+          _offlineRows = rows;
+          _offlineQueueReady = true;
+        });
+      }
     } catch (error) {
       if (mounted) setState(() => _offlineQueueReady = false);
       debugPrint('Offline sale storage: $error');
@@ -1112,7 +1114,9 @@ class _LiveCartPageState extends State<LiveCartPage> {
 
   Future<void> _syncOfflineSales() async {
     if (_offlineSyncing || _busy || _connectionStatus != 'Online' ||
-        _hasPendingPayment || _paymentChecking || _offlineSaveUncertain) return;
+        _hasPendingPayment || _paymentChecking || _offlineSaveUncertain) {
+      return;
+    }
     setState(() => _offlineSyncing = true);
     try {
       await _offlineCheckout.sync(shouldContinue: () =>
