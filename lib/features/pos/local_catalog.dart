@@ -1,4 +1,5 @@
 import 'offline_sync_progress.dart';
+import 'catalog_text_search.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -37,6 +38,7 @@ class LocalCatalog {
     _dbPath = dbPath;
     _db = db;
     db.execute('PRAGMA journal_mode=WAL');
+    db.execute('PRAGMA busy_timeout=5000');
     db.execute('CREATE TABLE IF NOT EXISTS catalog_meta (scope TEXT PRIMARY KEY, generation TEXT NOT NULL, completed_at INTEGER NOT NULL)');
     db.execute('CREATE TABLE IF NOT EXISTS catalog_items (scope TEXT NOT NULL, generation TEXT NOT NULL, code TEXT NOT NULL, code_key TEXT NOT NULL, name TEXT NOT NULL, name_key TEXT NOT NULL, uom TEXT NOT NULL, currency TEXT NOT NULL, rate TEXT, prices TEXT NOT NULL, PRIMARY KEY(scope,generation,code))');
     db.execute('CREATE TABLE IF NOT EXISTS catalog_barcodes (scope TEXT NOT NULL, generation TEXT NOT NULL, barcode TEXT NOT NULL, code TEXT NOT NULL, PRIMARY KEY(scope,generation,barcode,code))');
@@ -48,6 +50,13 @@ class LocalCatalog {
       _cachedCount = db.select('SELECT COUNT(*) AS n FROM catalog_items i JOIN catalog_meta m ON i.scope=m.scope AND i.generation=m.generation WHERE m.scope=?', [_scope]).single['n'] as int;
       _ready = true;
       warmUpBarcode();
+    }
+    // Build the optional search index from the existing on-disk items. No
+    // catalog API call/re-download is needed and the UI isolate stays free.
+    try {
+      await _prepareTextIndex(dbPath);
+    } catch (_) {
+      // Optional acceleration: exact and substring search still work.
     }
   }
 
@@ -214,12 +223,17 @@ class LocalCatalog {
     return _lookupCatalog(db, _scope, term, prefix: prefix, offset: offset);
   }
 
-  Future<List<Map<String, Object?>>> suggestionsAsync(String term) async {
+  Future<List<Map<String, Object?>>> searchAsync(String term, {int offset = 0}) async {
     final path = _dbPath;
-    if (!ready || path == null || term.trim().isEmpty) return [];
-    // Capture only transferable values, not the open SQLite connection.
-    final scope = _scope;
-    return _backgroundSuggestions(path, scope, term);
+    if (!ready || path == null) return [];
+    // A substring scan (including short terms without a trigram index) must
+    // never block the barcode scanner or UI thread.
+    return _backgroundSearch(path, _scope, term, offset);
+  }
+
+  Future<List<Map<String, Object?>>> suggestionsAsync(String term) async {
+    if (term.trim().isEmpty) return [];
+    return searchAsync(term);
   }
 
   void close() {
@@ -230,38 +244,16 @@ class LocalCatalog {
 }
 
 List<Map<String, Object?>> _lookupCatalog(Database db, String scope, String term, {bool prefix = false, int offset = 0}) {
-    if (term.trim().isEmpty) return [];
+    if (!prefix && term.trim().isEmpty) return [];
     final meta = db.select('SELECT generation FROM catalog_meta WHERE scope=?', [scope]);
     if (meta.isEmpty) return [];
     final generation = meta.first['generation'];
     final normalized = LocalCatalog.key(term);
-    final upper = '$normalized\u{10ffff}';
-    // Bound each indexed range before combining. Broad prefixes must not
-    // sort or deduplicate hundreds of thousands of matching products.
     final List<Row> results;
     if (prefix) {
-      final limit = 15 + offset;
-      final byName = db.select(
-        'SELECT * FROM catalog_items WHERE scope=? AND generation=? AND name_key>=? AND name_key<? ORDER BY name_key LIMIT ?',
-        [scope,generation,normalized,upper,limit],
-      );
-      final byCode = db.select(
-        'SELECT * FROM catalog_items WHERE scope=? AND generation=? AND code_key>=? AND code_key<? ORDER BY code_key LIMIT ?',
-        [scope,generation,normalized,upper,limit],
-      );
-      final unique = <String, Row>{};
-      for (final row in byName.followedBy(byCode)) {
-        unique[row['code'] as String] = row;
-      }
-      final sorted = unique.values.toList()..sort((a, b) {
-        // Exact item codes/names first, then stable alphabetical order.
-        int rank(Row row) => row['code_key'] == normalized ? 0 : row['name_key'] == normalized ? 1 : 2;
-        final priority = rank(a).compareTo(rank(b));
-        if (priority != 0) return priority;
-        final name = (a['name_key'] as String).compareTo(b['name_key'] as String);
-        return name != 0 ? name : (a['code'] as String).compareTo(b['code'] as String);
-      });
-      results = sorted.skip(offset).take(15).toList();
+      // The former prefix-only search now matches any part of Item Code/Name.
+      results = CatalogTextSearch.find(db, scope, generation as String, normalized,
+        offset: offset);
     } else {
       // Separate bounded index probes avoid the compound UNION planner
       // choosing a full catalog scan, especially for a missing barcode.
@@ -309,14 +301,24 @@ List<Map<String, Object?>> _lookupCatalog(Database db, String scope, String term
   }
 
 
-Future<List<Map<String, Object?>>> _backgroundSuggestions(String path, String scope, String term) =>
+Future<void> _prepareTextIndex(String path) => Isolate.run(() {
+  final db = sqlite3.open(path);
+  try {
+    db.execute('PRAGMA busy_timeout=5000');
+    CatalogTextSearch.install(db);
+  } finally {
+    db.close();
+  }
+});
+
+Future<List<Map<String, Object?>>> _backgroundSearch(String path, String scope, String term, int offset) =>
     Isolate.run(() {
       final db = sqlite3.open(path, mode: OpenMode.readOnly);
       try {
         db.execute('PRAGMA busy_timeout=1000');
         db.execute('BEGIN');
         try {
-          final rows = _lookupCatalog(db, scope, term, prefix: true);
+          final rows = _lookupCatalog(db, scope, term, prefix: true, offset: offset);
           db.execute('COMMIT');
           return rows;
         } catch (_) {
