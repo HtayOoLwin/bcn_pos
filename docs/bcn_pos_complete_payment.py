@@ -124,8 +124,67 @@ else:
     conversion = frappe.utils.flt(invoice.conversion_rate)
     if not (conversion > 0) or (currency == "USD" and conversion != 1) or (currency == "KHR" and abs(conversion * rate - 1) > 0.00001):
         frappe.throw("Invoice conversion rate differs from the selling exchange rate")
-    base_total = frappe.utils.flt(invoice.base_rounded_total or invoice.base_grand_total, 2)
-    if base_total != frappe.utils.flt(total * conversion, 2) or base_total != frappe.utils.flt(total if currency == "USD" else total / rate, 2):
+    # Selling prices and invoice amounts stay in the selected price-list currency.
+    # Only company-currency accounting uses the exchange rate.
+    invoice_base_total = frappe.utils.flt(invoice.base_rounded_total or invoice.base_grand_total, 2)
+    base_by_conversion = frappe.utils.flt(total * conversion, 2)
+    base_by_cash_rate = frappe.utils.flt(total if currency == "USD" else total / rate, 2)
+    base_total = base_by_conversion
+    base_rounding_difference = frappe.utils.flt(invoice_base_total - base_total, 2)
+    round_off_account = ""
+    round_off_cost_center = ""
+    proven_line_rounding = False
+    if (currency == "KHR" and abs(base_rounding_difference) == 0.01
+            and base_by_conversion == base_by_cash_rate and invoice.items and not invoice.taxes
+            and not frappe.utils.flt(invoice.discount_amount)
+            and not frappe.utils.flt(invoice.get("additional_discount_percentage"))
+            and not frappe.utils.flt(invoice.rounding_adjustment)
+            and not frappe.utils.flt(invoice.get("base_rounding_adjustment"))
+            and not frappe.utils.flt(invoice.get("write_off_amount"))
+            and not frappe.utils.flt(invoice.get("base_write_off_amount"))
+            and frappe.utils.flt(invoice.total) == total
+            and frappe.utils.flt(invoice.net_total) == total
+            and frappe.utils.flt(invoice.grand_total) == total
+            and frappe.utils.flt(invoice.base_net_total, 2) == invoice_base_total
+            and frappe.utils.flt(invoice.base_grand_total, 2) == invoice_base_total):
+        sum_net = 0
+        sum_base = 0
+        proven_line_rounding = True
+        for line in invoice.items:
+            net = frappe.utils.flt(line.net_amount)
+            line_base = frappe.utils.flt(line.base_net_amount, 2)
+            if (frappe.utils.flt(line.amount) != net
+                    or frappe.utils.flt(line.discount_percentage)
+                    or frappe.utils.flt(line.discount_amount)
+                    or line_base != frappe.utils.flt(net * conversion, 2)
+                    or frappe.utils.flt(line.base_amount, 2) != line_base):
+                proven_line_rounding = False
+            sum_net = sum_net + net
+            sum_base = sum_base + line_base
+        if (frappe.utils.flt(sum_net, precision) != total
+                or frappe.utils.flt(sum_base, 2) != invoice_base_total):
+            proven_line_rounding = False
+
+    if proven_line_rounding:
+        # Keep the legacy snapshot base_payable as the cash conversion.
+        # ERPNext must retain its own row-rounded base total; never overwrite it,
+        # reduce the KHR receipt, or silently write off an outstanding balance.
+        round_off = frappe.db.get_value("Company", profile.company,
+            ["round_off_account", "round_off_cost_center"], as_dict=True)
+        if round_off:
+            round_off_account = round_off.round_off_account or ""
+            round_off_cost_center = round_off.round_off_cost_center or ""
+        round_account = frappe.db.get_value("Account", round_off_account,
+            ["company", "account_currency", "root_type", "is_group", "disabled"], as_dict=True) if round_off_account else None
+        round_center = frappe.db.get_value("Cost Center", round_off_cost_center,
+            ["company", "is_group"], as_dict=True) if round_off_cost_center else None
+        if (not round_account or round_account.company != profile.company
+                or round_account.account_currency != "USD" or round_account.root_type not in ("Income", "Expense")
+                or round_account.is_group or round_account.disabled
+                or not round_center or round_center.company != profile.company or round_center.is_group):
+            frappe.throw("Configure a valid USD Round Off Account and Round Off Cost Center on the Company before syncing a row-rounded KHR sale")
+
+    if base_by_conversion != base_by_cash_rate or (invoice_base_total != base_total and not proven_line_rounding):
         frappe.throw("Invoice base total differs from cash exchange calculation")
 
     modes = []
@@ -147,6 +206,9 @@ else:
         if account:
             info["currency"] = account.account_currency
         if not account or account.company != profile.company or account.root_type != "Asset" or account.is_group or account.disabled:
+            continue
+        if base_rounding_difference and payment.type != "Cash":
+            info["reason"] = "Row-rounded KHR invoices require cash payment"
             continue
         if payment.type == "Phone":
             info["reason"] = "Requires payment provider confirmation"
@@ -185,6 +247,8 @@ else:
         change_currency = frappe.form_dict.get("change_currency") or currency
         if change_currency not in ("USD", "KHR"):
             frappe.throw("Invalid change currency")
+        if base_rounding_difference and (payment_type != "Cash" or change_currency != currency):
+            frappe.throw("Row-rounded KHR invoices require same-currency cash payment")
         change = excess
         if currency != change_currency:
             change = excess * rate if change_currency == "KHR" else excess / rate
@@ -212,7 +276,9 @@ else:
         invoice.append("payments", {"mode_of_payment": mode, "account": account_name, "type": payment_type, "amount": total})
         details = {"strategy": "bcn_same_currency_v1", "request_id": request_id,
             "opening_entry": opening.name, "invoice_currency": currency, "invoice_payable": total,
-            "base_payable": base_total, "received": received, "mode_of_payment": mode, "account": account_name,
+            "base_payable": base_total, "invoice_base_payable": invoice_base_total,
+            "base_rounding_difference": base_rounding_difference, "round_off_account": round_off_account,
+            "round_off_cost_center": round_off_cost_center, "received": received, "mode_of_payment": mode, "account": account_name,
             "usd_to_khr": rate, "change_currency": change_currency, "change_amount": change,
             "remark": remark.strip()}
         invoice.custom_bcn_tender_details = json.dumps(details)
@@ -225,11 +291,21 @@ else:
         if frappe.get_meta("POS Invoice").get_field("remarks"):
             invoice.remarks = note
         invoice.insert()
+        if (frappe.utils.flt(invoice.base_rounded_total or invoice.base_grand_total, 2) != invoice_base_total
+                or (base_rounding_difference and (frappe.utils.flt(invoice.get("write_off_amount"))
+                    or frappe.utils.flt(invoice.get("base_write_off_amount"))
+                    or frappe.utils.flt(invoice.get("base_change_amount"))))):
+            frappe.throw("Invoice base rounding changed during validation")
         if invoice.currency != currency or frappe.utils.flt(invoice.conversion_rate) != conversion or frappe.utils.flt(invoice.rounded_total or invoice.grand_total) != total or frappe.utils.flt(invoice.paid_amount, precision) != total or frappe.utils.flt(invoice.base_paid_amount, 2) != base_total or invoice.change_amount:
             frappe.throw("Invoice changed during validation")
         if len(invoice.payments) != 1 or invoice.payments[0].mode_of_payment != mode or invoice.payments[0].account != account_name:
             frappe.throw("Payment account changed during validation")
         invoice.submit()
+        if (frappe.utils.flt(invoice.base_rounded_total or invoice.base_grand_total, 2) != invoice_base_total
+                or (base_rounding_difference and (frappe.utils.flt(invoice.get("write_off_amount"))
+                    or frappe.utils.flt(invoice.get("base_write_off_amount"))
+                    or frappe.utils.flt(invoice.get("base_change_amount"))))):
+            frappe.throw("Invoice base rounding changed during validation")
         if len(invoice.payments) != 1 or invoice.payments[0].mode_of_payment != mode or invoice.payments[0].account != account_name:
             frappe.throw("Payment account changed during submit")
         if invoice.docstatus != 1 or invoice.currency != currency or frappe.utils.flt(invoice.paid_amount, precision) != total or frappe.utils.flt(invoice.base_paid_amount, 2) != base_total or invoice.change_amount or invoice.outstanding_amount:
