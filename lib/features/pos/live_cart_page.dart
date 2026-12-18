@@ -1495,9 +1495,13 @@ class _LiveCartPageState extends State<LiveCartPage> {
           if (cached.policy['excluded_promotion_items'] is List &&
               (cached.policy['excluded_promotion_items'] as List).isNotEmpty)
             'Promotion items: ${(cached.policy['excluded_promotion_items'] as List).join(', ')}',
-          if (cached.policy['promotion_quotes'] is Map &&
-              (cached.policy['promotion_quotes'] as Map).isNotEmpty)
-            'Prepared promotion quantities (up to 12): ${(cached.policy['promotion_quotes'] as Map).keys.join(', ')}',
+          if (cached.policy['promotion_diagnostics'] is Map)
+            for (final entry in (cached.policy['promotion_diagnostics'] as Map).entries)
+              '${entry.key}: ${entry.value}',
+          if (cached.policy['excluded_promotion_items'] is List &&
+              (cached.policy['excluded_promotion_items'] as List).isNotEmpty &&
+              cached.policy['promotion_diagnostics'] == null)
+            'Promotion rule data not prepared. Update server script and refresh prices.',
           if (isReady) '100% complete',
           if (isReady && _offlinePrices.loadedFromDisk(scope.$1, scope.$2))
             'Restored from local storage · no download needed',
