@@ -52,6 +52,59 @@ void main() {
     expect(usd.evaluate('promo', cart(2, 'LOAD-000002'), now).issue,
       contains('Promotion item LOAD-000002'));
   });
+  test('prepared recursive promotion uses verified quantity and zero-rate free row', () {
+    final usd = book('USD', '2.50', excluded: ['LOAD-000002']);
+    usd.policy['promotion_quotes'] = {
+      'LOAD-000002': {'uom': 'Nos', 'quantities': {
+        '1': {'rate': 3, 'conversion_rate': 1, 'free_rows': []},
+        '2': {'rate': 3, 'conversion_rate': 1, 'free_rows': [
+          {'item_code': 'LOAD-000002', 'uom': 'Nos', 'qty': 1,
+            'rate': 0, 'amount': 0, 'net_amount': 0, 'conversion_factor': 1,
+            'discount_percentage': 0, 'discount_amount': 0},
+        ]},
+        '4': {'rate': 3, 'conversion_rate': 1, 'free_rows': [
+          {'item_code': 'LOAD-000002', 'uom': 'Nos', 'qty': 2,
+            'rate': 0, 'amount': 0, 'net_amount': 0, 'conversion_factor': 1,
+            'discount_percentage': 0, 'discount_amount': 0},
+        ]},
+      }},
+    };
+    final restored = OfflinePriceBook.fromStorage(usd.toStorage());
+    expect(restored.quote('one', cart(1, 'LOAD-000002'), now)!.snapshot['items'].length, 1);
+    final two = restored.quote('two', cart(2, 'LOAD-000002'), now)!;
+    expect(two.total, Decimal.fromInt(6));
+    expect(two.snapshot['items'].last['qty'], 1);
+    expect(two.snapshot['items'].last['rate'], 0);
+    final four = restored.quote('four', cart(4, 'LOAD-000002'), now)!;
+    expect(four.total, Decimal.fromInt(12));
+    expect(four.snapshot['items'].last['qty'], 2);
+    expect(restored.quote('not prepared', cart(3, 'LOAD-000002'), now), isNull);
+    final mixed = jsonEncode([
+      {'item_code': 'LOAD-000002', 'uom': 'Nos', 'qty': 2},
+      {'item_code': 'ITEM-001', 'uom': 'Nos', 'qty': 1},
+    ]);
+    final mixedQuote = restored.quote('mixed', mixed, now)!;
+    expect(mixedQuote.total, Decimal.parse('8.50'));
+    expect(mixedQuote.snapshot['items'][1]['item_code'], 'ITEM-001');
+    expect(mixedQuote.snapshot['items'].last['rate'], 0);
+  });
+  test('KHR promotion uses the separately verified KHR rate', () {
+    final khr = book('KHR', '11000', excluded: ['LOAD-000002']);
+    khr.policy['promotion_quotes'] = {
+      'LOAD-000002': {'uom': 'Nos', 'quantities': {
+        '2': {'rate': 12300, 'conversion_rate': 0.00025, 'free_rows': [
+          {'item_code': 'LOAD-000002', 'uom': 'Nos', 'qty': 1,
+            'rate': 0, 'amount': 0, 'net_amount': 0, 'conversion_factor': 1,
+            'discount_percentage': 0, 'discount_amount': 0},
+        ]},
+      }},
+    };
+    final quote = OfflinePriceBook.fromStorage(khr.toStorage())
+        .quote('khr-promo', cart(2, 'LOAD-000002'), now)!;
+    expect(quote.total, Decimal.fromInt(24600));
+    expect(quote.snapshot['items'].last['qty'], 1);
+    expect(quote.snapshot['base_payable'], 6.15);
+  });
   test('diagnostic gives exact missing item and expiry reasons', () {
     final usd = book('USD', '2.50');
     final missing = usd.evaluate('missing', cart(1, 'UNKNOWN-001'), now);
