@@ -52,10 +52,61 @@ class _LiveCartPageState extends State<LiveCartPage> {
   Timer? _connectionTimer;
   CancelToken? _connectionProbe;
   String _connectionStatus = 'Checking';
+  bool _testOffline = false;
+  int _connectionRevision = 0;
+  late final InterceptorsWrapper _testNetworkGuard = InterceptorsWrapper(
+    onRequest: (options, handler) {
+      if (_testOffline) {
+        handler.reject(_testConnectionError(options));
+      } else {
+        handler.next(options);
+      }
+    },
+    onResponse: (response, handler) {
+      if (_testOffline) {
+        handler.reject(_testConnectionError(response.requestOptions));
+      } else {
+        handler.next(response);
+      }
+    },
+  );
+
+  DioException _testConnectionError(RequestOptions options) => DioException(
+    requestOptions: options,
+    type: DioExceptionType.connectionError,
+    message: 'Offline test mode: ERPNext requests are blocked.',
+  );
+
+  bool get _canToggleTestOffline => mounted && !_busy && !_offlineSyncing &&
+      (_testOffline || (!_paymentChecking && !_hasPendingPayment &&
+          !_offlineSaveUncertain));
+
+  void _toggleTestOffline() {
+    if (!_canToggleTestOffline) return;
+    _connectionRevision++;
+    _connectionProbe?.cancel('Offline test mode changed');
+    setState(() {
+      _testOffline = !_testOffline;
+      _connectionStatus = _testOffline ? 'Offline' : 'Checking';
+      _offlineAutoAttempted = false;
+    });
+    // Keep lookups local until the next authenticated online probe succeeds.
+    _catalog.localOnly = true;
+    _customerService.localOnly = true;
+    if (_testOffline) {
+      unawaited(_loadExchange());
+      if (_cart.isNotEmpty) {
+        _schedulePreview(immediate: true);
+      }
+    } else {
+      unawaited(_checkConnection());
+    }
+  }
   bool get _serverOffline => _connectionStatus == 'Offline';
 
   Future<void> _checkConnection() async {
-    if (!mounted || _connectionProbe != null) return;
+    if (!mounted || _testOffline || _connectionProbe != null) return;
+    final revision = _connectionRevision;
     final token = CancelToken();
     _connectionProbe = token;
     final timeout = Timer(const Duration(seconds: 5), () {
@@ -87,7 +138,11 @@ class _LiveCartPageState extends State<LiveCartPage> {
       timeout.cancel();
       _connectionProbe = null;
     }
-    if (!mounted) return;
+    if (!mounted || _testOffline) return;
+    if (revision != _connectionRevision) {
+      unawaited(_checkConnection());
+      return;
+    }
     _catalog.localOnly = status == 'Offline';
     _customerService.localOnly = status == 'Offline';
     final previous = _connectionStatus;
@@ -129,11 +184,15 @@ class _LiveCartPageState extends State<LiveCartPage> {
     final color = online ? green : _connectionStatus == 'Checking'
         ? muted : const Color(0xffb45309);
     return Tooltip(
-      message: 'Offline cash uses prepared customer prices or a verified exact cart quote.',
+      message: _testOffline ? 'Offline test mode · click to go online'
+          : 'Offline cash uses prepared customer prices or a verified exact cart quote.',
       child: TextButton.icon(
-        onPressed: _checkConnection,
+        onPressed: _testOffline
+            ? (_canToggleTestOffline ? _toggleTestOffline : null)
+            : _checkConnection,
         icon: Icon(online ? Icons.wifi : Icons.wifi_off, color: color, size: 16),
-        label: Text(_connectionStatus, style: TextStyle(color: color, fontSize: 12)),
+        label: Text(_testOffline ? 'Offline (Test)' : _connectionStatus,
+          style: TextStyle(color: color, fontSize: 12)),
       ),
     );
   }
@@ -352,6 +411,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
   @override
   void initState() {
     super.initState();
+    widget.session.client.interceptors.add(_testNetworkGuard);
     unawaited(_syncCustomers());
     _checkConnection();
     _connectionTimer = Timer.periodic(const Duration(seconds: 10), (_) => _checkConnection());
@@ -434,6 +494,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
 
   @override
   void dispose() {
+    widget.session.client.interceptors.remove(_testNetworkGuard);
     _connectionTimer?.cancel();
     _connectionProbe?.cancel('POS closed');
     _previewTimer?.cancel();
@@ -1294,7 +1355,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
           : '${_offlineCartIssue()}'
             '${_pricingErrors[(customer, currency)] == null ? '' : '\nPrice sync error: ${_pricingErrors[(customer, currency)]}'}',
         _cart.isEmpty ? warning : quote != null ? ready : missing),
-      OfflineDataCheck('ERPNext connection', _connectionStatus,
+      OfflineDataCheck('ERPNext connection', _testOffline ? 'Offline (Test mode)' : _connectionStatus,
         _connectionStatus == 'Online' ? ready : warning),
       OfflineDataCheck('POS Profile / Open Shift',
         '${setup.profile} · ${setup.openingEntry ?? 'No open shift'}',
@@ -1419,6 +1480,9 @@ class _LiveCartPageState extends State<LiveCartPage> {
     await showDialog<void>(context: context, builder: (_) => OfflineDataDialog(
       readChecks: _offlineDataChecks, canSync: () => _canSyncOfflineData,
       onSync: _syncOfflineData,
+      isTestOffline: () => _testOffline,
+      canToggleTestOffline: () => _canToggleTestOffline,
+      onToggleTestOffline: _toggleTestOffline,
     ));
     if (mounted) _restoreScanFocus();
   }

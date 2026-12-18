@@ -13,10 +13,14 @@ class OfflineDataCheck {
 
 class OfflineDataDialog extends StatefulWidget {
   const OfflineDataDialog({super.key, required this.readChecks,
-    required this.canSync, required this.onSync});
+    required this.canSync, required this.onSync,
+    required this.isTestOffline, required this.canToggleTestOffline,
+    required this.onToggleTestOffline});
   final List<OfflineDataCheck> Function() readChecks;
   final bool Function() canSync;
   final VoidCallback onSync;
+  final bool Function() isTestOffline, canToggleTestOffline;
+  final VoidCallback onToggleTestOffline;
 
   @override
   State<OfflineDataDialog> createState() => _OfflineDataDialogState();
@@ -57,6 +61,7 @@ class _OfflineDataDialogState extends State<OfflineDataDialog> {
   @override
   Widget build(BuildContext context) {
     final checks = widget.readChecks();
+    final testOffline = widget.isTestOffline();
     final size = MediaQuery.sizeOf(context);
     return AlertDialog(
       title: const Row(children: [
@@ -70,6 +75,21 @@ class _OfflineDataDialogState extends State<OfflineDataDialog> {
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           const Text('Inspect prepared data and the exact reason an offline cart cannot be paid.',
             style: TextStyle(color: muted, fontSize: 13)),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: widget.canToggleTestOffline() ? () {
+              widget.onToggleTestOffline();
+              setState(() => _copied = false);
+            } : null,
+            icon: Icon(testOffline ? Icons.wifi : Icons.wifi_off),
+            label: Text(testOffline ? 'Go Online' : 'Test Offline'),
+          ),
+          Text(testOffline
+            ? 'Test mode active: ERPNext requests are blocked in this POS.'
+            : 'Test offline without switching off your internet.',
+            style: const TextStyle(fontSize: 12, color: muted)),
+          const Text('Use a test site: paid offline sales will sync to ERPNext when online.',
+            style: TextStyle(fontSize: 12, color: muted)),
           const SizedBox(height: 8),
           Expanded(child: ListView.separated(
             itemCount: checks.length,
