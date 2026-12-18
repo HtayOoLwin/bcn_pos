@@ -1,3 +1,4 @@
+import 'offline_sync_progress.dart';
 import 'dart:convert';
 import 'package:decimal/decimal.dart';
 import 'package:dio/dio.dart';
@@ -178,7 +179,8 @@ class OfflinePriceBookService {
   }
 
   Future<int> sync(String customer, String currency, {required bool Function() continueSync,
-      void Function(int count)? onProgress}) async {
+      void Function(int count)? onProgress,
+      void Function(OfflineSyncProgress progress)? onScanProgress}) async {
     _books.remove((customer, currency));
     final id = const Uuid().v4();
     final receivedAt = DateTime.now();
@@ -187,6 +189,8 @@ class OfflinePriceBookService {
     Map<String, dynamic>? policy;
     final prices = <(String, String), Decimal>{};
     var after = '';
+    int? total, processed = 0;
+    int pages = 0;
     while (continueSync()) {
       final response = await session.client.post<Map<String, dynamic>>(
         'api/method/bcn_pos_offline_price_book',
@@ -251,7 +255,20 @@ class OfflinePriceBookService {
         }
         prices[key] = rate;
       }
+      final reportedTotal = data['total_items'];
+      if (pages == 0 && reportedTotal is int && reportedTotal >= 0) {
+        total = reportedTotal;
+      }
+      final scanned = data['scanned_items'];
+      if (processed != null && scanned is int && scanned >= 0) {
+        processed += scanned;
+      } else {
+        processed = null;
+      }
       onProgress?.call(prices.length);
+      pages++;
+      onScanProgress?.call(OfflineSyncProgress(
+        processed: processed, total: total, pages: pages));
       if (data['done'] == true) break;
       final next = data['next_after'] as String;
       if (next.isEmpty || next == after) {

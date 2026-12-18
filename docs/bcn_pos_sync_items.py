@@ -47,6 +47,18 @@ if profile.item_groups:
         frappe.throw("No permitted Item Groups")
     filters["item_group"] = ["in", groups]
 
+# Count once at the beginning, with the same permission-aware Item filters.
+# Progress is informational: an unavailable total must not prevent sync.
+total_items = None
+if not after:
+    try:
+        counts = frappe.get_list("Item", filters=filters,
+            fields=[{"COUNT": "name", "as": "total"}], limit_page_length=1)
+        if counts:
+            total_items = frappe.utils.cint(counts[0].get("total"))
+    except Exception:
+        total_items = None
+
 items = frappe.get_list(
     "Item",
     filters=filters,
@@ -128,6 +140,7 @@ frappe.response["message"] = {
     "warehouse": profile.warehouse,
     "currency": profile.currency,
     "rows": rows,
+    "total_items": total_items,
     "next_after": next_after,
     "done": len(items) < page_size
 }

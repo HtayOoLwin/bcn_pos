@@ -3,12 +3,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../core/theme.dart';
 
-enum OfflineDataStatus { ready, warning, missing, syncing }
+enum OfflineDataStatus { ready, warning, missing, syncing, waiting }
 
 class OfflineDataCheck {
-  const OfflineDataCheck(this.title, this.detail, this.status);
+  const OfflineDataCheck(this.title, this.detail, this.status,
+    {this.showProgress = false, this.progress});
   final String title, detail;
   final OfflineDataStatus status;
+  final bool showProgress;
+  final double? progress;
 }
 
 class OfflineDataDialog extends StatefulWidget {
@@ -49,6 +52,7 @@ class _OfflineDataDialogState extends State<OfflineDataDialog> {
     OfflineDataStatus.warning => (const Color(0xffa16207), Icons.warning_amber_rounded, 'Check'),
     OfflineDataStatus.missing => (red, Icons.error_outline, 'Missing'),
     OfflineDataStatus.syncing => (blue, Icons.sync, 'Syncing'),
+    OfflineDataStatus.waiting => (muted, Icons.hourglass_empty, 'Waiting'),
   };
 
   Future<void> _copy(List<OfflineDataCheck> checks) async {
@@ -105,6 +109,16 @@ class _OfflineDataDialogState extends State<OfflineDataDialog> {
                     Text(check.title, style: const TextStyle(fontWeight: FontWeight.w600)),
                     const SizedBox(height: 3),
                     SelectableText(check.detail, style: const TextStyle(fontSize: 12, color: muted)),
+                    if (check.showProgress) ...[
+                      const SizedBox(height: 7),
+                      LinearProgressIndicator(
+                        value: check.progress,
+                        minHeight: 6,
+                        borderRadius: BorderRadius.circular(4),
+                        color: color,
+                        backgroundColor: color.withValues(alpha: 0.12),
+                      ),
+                    ],
                   ])),
                   const SizedBox(width: 8),
                   Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),

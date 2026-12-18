@@ -124,6 +124,18 @@ if profile.item_groups:
     if not groups:
         frappe.throw("No permitted Item Groups")
     filters["item_group"] = ["in", groups]
+# Count once at the beginning, with the same permission-aware Item filters.
+# Progress is informational: an unavailable total must not prevent sync.
+total_items = None
+if not after:
+    try:
+        counts = frappe.get_list("Item", filters=filters,
+            fields=[{"COUNT": "name", "as": "total"}], limit_page_length=1)
+        if counts:
+            total_items = frappe.utils.cint(counts[0].get("total"))
+    except Exception:
+        total_items = None
+
 page = frappe.get_list("Item", filters=filters, fields=["name", "stock_uom", "sales_uom"],
     order_by="name asc", limit_page_length=page_size)
 codes = []
@@ -159,6 +171,7 @@ result = {"status": "Ready", "request_id": request_id, "customer": customer.name
     "posting_date": posting_date, "posting_time": posting_time, "price_list": price_list,
     "next_after": page[-1].name if page else after, "done": len(page) < page_size,
     "rows": [], "policy": None,
+    "total_items": total_items, "scanned_items": len(page),
     "excluded_promotion_items": excluded_promotion_items, "promotion_rules": promotion_rules}
 if items:
     invoice = frappe.get_doc({

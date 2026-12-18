@@ -23,6 +23,7 @@ import 'live_payment_service.dart';
 import 'offline_checkout_service.dart';
 import 'offline_price_book.dart';
 import 'offline_data_dialog.dart';
+import 'offline_sync_progress.dart';
 import 'live_payment_status_dialog.dart';
 import 'live_hold_service.dart';
 import 'live_hold_dialog.dart';
@@ -214,6 +215,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
 
   bool _syncing = false;
   String _syncLabel = 'Preparing local catalog';
+  OfflineSyncProgress? _catalogProgress;
   final _suggestions = ValueNotifier<List<LiveItem>>([]);
   Timer? _suggestionTimer;
   int _suggestionRevision = 0;
@@ -226,13 +228,19 @@ class _LiveCartPageState extends State<LiveCartPage> {
     setState(() {
       _syncing = true;
       _syncLabel = 'Preparing local catalog';
+      _catalogProgress = null;
       _catalogSyncError = null;
     });
     try {
       final watch = Stopwatch()..start();
-      await _catalog.local.sync((count) {
-        if (mounted) setState(() => _syncLabel = 'Syncing $count items');
-      }, force: force);
+      await _catalog.local.sync((_) {}, force: force, onScanProgress: (progress) {
+        if (mounted) {
+          setState(() {
+            _catalogProgress = progress;
+            _syncLabel = 'Catalog: ${progress.label}';
+          });
+        }
+      });
       _catalog.clearExactCache();
       if (mounted) {
         setState(() {
@@ -1200,6 +1208,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
   bool _pricingSyncing = false;
   final _pricingErrors = <(String, String), String>{};
   final _pricingCounts = <(String, String), int>{};
+  final _pricingProgress = <(String, String), OfflineSyncProgress>{};
   final _quoteErrors = <String, String>{};
   (String, String)? _pricingActive;
 
@@ -1238,6 +1247,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
         setState(() {
           _pricingActive = next;
           _pricingCounts[next] = 0;
+          _pricingProgress.remove(next);
           _pricingErrors.remove(next);
         });
         try {
@@ -1245,6 +1255,9 @@ class _LiveCartPageState extends State<LiveCartPage> {
             continueSync: () => mounted && _connectionStatus == 'Online',
             onProgress: (count) {
               if (mounted) setState(() => _pricingCounts[next] = count);
+            },
+            onScanProgress: (progress) {
+              if (mounted) setState(() => _pricingProgress[next] = progress);
             });
           if (mounted) {
             setState(() {
@@ -1360,10 +1373,17 @@ class _LiveCartPageState extends State<LiveCartPage> {
       OfflineDataCheck('POS Profile / Open Shift',
         '${setup.profile} · ${setup.openingEntry ?? 'No open shift'}',
         setup.openingEntry == null ? missing : ready),
-      OfflineDataCheck('Item & barcode cache',
-        '${_catalog.local.cachedCount} cached items · expires: ${date(_catalog.local.validUntil)}'
-        '${_catalogSyncError == null ? '' : '\nLast error: $_catalogSyncError'}',
-        _syncing ? syncing : itemsReady ? ready : missing),
+      OfflineDataCheck('Item & barcode cache', <String>[
+        '${_catalog.local.cachedCount} cached items · expires: ${date(_catalog.local.validUntil)}',
+        if (_syncing) _catalogProgress?.label ?? 'Waiting for first catalog response…',
+        if (!_syncing && _catalogSyncError == null && itemsReady) '100% complete',
+        if (_catalogSyncError != null) ...[
+          'Last error: $_catalogSyncError',
+          if (_catalogProgress != null) 'Last progress: ${_catalogProgress!.label}',
+        ],
+      ].join('\n'), _syncing ? syncing : itemsReady ? ready : missing,
+        showProgress: _syncing || (itemsReady && _catalogSyncError == null),
+        progress: _syncing ? _catalogProgress?.fraction : itemsReady ? 1.0 : null),
       OfflineDataCheck('Customer cache',
         '${_customerService.cachedCount} customers · last saved: ${date(_customerService.cachedAt)}'
         '${_customerSyncError == null ? '' : '\nLast error: $_customerSyncError'}',
@@ -1386,8 +1406,12 @@ class _LiveCartPageState extends State<LiveCartPage> {
       final isReady = cached?.validAt(now) == true;
       final error = _pricingErrors[scope];
       final count = cached?.prices.length ?? _pricingCounts[scope] ?? 0;
+      final progress = _pricingProgress[scope];
       final detail = <String>[
-        if (active) 'Preparing item prices · $count received',
+        if (active) ...[
+          progress?.label ?? 'Waiting for first price response…',
+          '$count eligible prices received',
+        ],
         if (waiting && !active) queued ? 'Waiting for price sync' : 'Waiting for online connection',
         if (cached != null) ...[
           'Price List: ${cached.priceList.isEmpty ? 'Not reported' : cached.priceList}',
@@ -1395,13 +1419,19 @@ class _LiveCartPageState extends State<LiveCartPage> {
           if (cached.policy['excluded_promotion_items'] is List &&
               (cached.policy['excluded_promotion_items'] as List).isNotEmpty)
             'Promotion items needing exact quote: ${(cached.policy['excluded_promotion_items'] as List).join(', ')}',
+          if (isReady) '100% complete',
           if (!isReady) 'Expired: reconnect and sync prices',
         ] else if (!active && !queued)
           '$count received · no complete price book in this session',
-        if (error != null) 'Last error: $error',
+        if (error != null) ...[
+          'Last error: $error',
+          if (progress != null) 'Last progress: ${progress.label}',
+        ],
       ].join('\n');
       checks.add(OfflineDataCheck('Price book · ${scope.$1} (${scope.$2})', detail,
-        active || queued ? syncing : isReady ? ready : missing));
+        active ? syncing : waiting ? OfflineDataStatus.waiting : isReady ? ready : missing,
+        showProgress: active || isReady,
+        progress: active ? progress?.fraction : isReady ? 1.0 : null));
     }
     checks.add(OfflineDataCheck('Exact online cart quote',
       _cart.isEmpty ? 'No cart to verify' : exact != null
@@ -2247,7 +2277,9 @@ class _LiveCartPageState extends State<LiveCartPage> {
                   icon: Icon(_offlinePrices.book(_customer.code, _primaryCurrency) != null
                     ? Icons.check_circle_outline : Icons.storage,
                     size: 16, color: _offlinePrices.book(_customer.code, _primaryCurrency) != null ? green : muted),
-                  label: Text(_pricingSyncing ? 'Offline data · Syncing' : 'Offline Data')),
+                  label: Text(_pricingSyncing
+                    ? 'Offline data · ${_pricingProgress[_pricingActive]?.percentageLabel ?? 'Syncing'}'
+                    : 'Offline Data')),
                 TextButton(onPressed: _busy || _offlineSyncing ? null : _showOfflineSales,
                   child: Text(_offlineSyncing ? 'Syncing sales…' : !_offlineQueueReady ? 'Sales storage unavailable' : 'Pending sales (${_offlineRows.length})')),
                 TextButton(onPressed: _customerSyncing || _serverOffline ? null : () => _syncCustomers(force: true),

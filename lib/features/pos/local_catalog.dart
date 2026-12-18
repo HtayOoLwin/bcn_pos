@@ -1,3 +1,4 @@
+import 'offline_sync_progress.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -59,7 +60,8 @@ class LocalCatalog {
 
   static String key(String value) => value.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
 
-  Future<void> sync(void Function(int count) onProgress, {bool force = false}) async {
+  Future<void> sync(void Function(int count) onProgress, {bool force = false,
+      void Function(OfflineSyncProgress progress)? onScanProgress}) async {
     if (_closed || _syncing) return;
     _syncing = true;
     String? generation;
@@ -71,6 +73,8 @@ class LocalCatalog {
       final started = DateTime.now();
       String after = '';
       int count = 0;
+      int? total;
+      int pages = 0;
       bool done = false;
       while (!done && !_closed) {
         final response = await session.client.get<Map<String, dynamic>>(
@@ -86,6 +90,10 @@ class LocalCatalog {
           throw const FormatException('Invalid catalog sync response.');
         }
         final rows = data['rows'] as List;
+        final reportedTotal = data['total_items'];
+        if (pages == 0 && reportedTotal is int && reportedTotal >= 0) {
+          total = reportedTotal;
+        }
         done = data['done'] as bool;
         final next = data['next_after'] as String;
         if (!done && (next == after || rows.isEmpty)) {
@@ -120,6 +128,9 @@ class LocalCatalog {
         count += rows.length;
         after = next;
         onProgress(count);
+        pages++;
+        onScanProgress?.call(OfflineSyncProgress(
+          processed: count, total: total, pages: pages));
         await Future<void>.delayed(Duration.zero);
       }
       if (_closed) return;
