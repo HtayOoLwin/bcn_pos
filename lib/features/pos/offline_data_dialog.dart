@@ -17,11 +17,13 @@ class OfflineDataCheck {
 class OfflineDataDialog extends StatefulWidget {
   const OfflineDataDialog({super.key, required this.readChecks,
     required this.canSync, required this.onSync, required this.onRefreshPrices,
+    this.onRefreshPromotions,
     required this.isTestOffline, required this.canToggleTestOffline,
     required this.onToggleTestOffline});
   final List<OfflineDataCheck> Function() readChecks;
   final bool Function() canSync;
   final VoidCallback onSync, onRefreshPrices;
+  final VoidCallback? onRefreshPromotions;
   final bool Function() isTestOffline, canToggleTestOffline;
   final VoidCallback onToggleTestOffline;
 
@@ -150,6 +152,13 @@ class _OfflineDataDialogState extends State<OfflineDataDialog> {
             }
           } : null,
           icon: const Icon(Icons.refresh), label: const Text('Full price refresh')),
+        if (widget.onRefreshPromotions != null)
+          OutlinedButton.icon(
+            onPressed: widget.canSync() ? () {
+              widget.onRefreshPromotions!();
+              setState(() => _copied = false);
+            } : null,
+            icon: const Icon(Icons.card_giftcard), label: const Text('Refresh promotions')),
         TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close')),
         FilledButton.icon(onPressed: widget.canSync() ? () {
           widget.onSync();
