@@ -149,8 +149,38 @@ else:
     if not (conversion > 0) or (currency == "USD" and conversion != 1) or (currency == "KHR" and abs(conversion * rate - 1) > 0.00001):
         frappe.throw("Invoice conversion rate differs from the selling exchange rate")
     base_total = frappe.utils.flt(invoice.base_rounded_total or invoice.base_grand_total, 2)
-    if base_total != frappe.utils.flt(total * conversion, 2) or base_total != frappe.utils.flt(total if currency == "USD" else total / rate, 2):
-        frappe.throw("Invoice base total differs from cash exchange calculation")
+    base_by_conversion = frappe.utils.flt(total * conversion, 2)
+    base_by_cash_rate = frappe.utils.flt(total if currency == "USD" else total / rate, 2)
+    if base_total != base_by_conversion or base_total != base_by_cash_rate:
+        # Do not silently reprice a paid sale or weaken the accounting guard.
+        # Return diagnostic values so the original stored snapshot can be
+        # reconciled with ERPNext's line/base rounding before retrying.
+        diagnostic = {
+            "request_id": request_id, "currency": currency, "payable": total,
+            "usd_to_khr": rate, "invoice_conversion_rate": conversion,
+            "invoice_base_payable": base_total,
+            "base_by_conversion": base_by_conversion,
+            "base_by_cash_rate": base_by_cash_rate,
+            "invoice_total": frappe.utils.flt(invoice.total),
+            "grand_total": frappe.utils.flt(invoice.grand_total),
+            "rounded_total": frappe.utils.flt(invoice.rounded_total),
+            "base_net_total": frappe.utils.flt(invoice.base_net_total),
+            "base_grand_total": frappe.utils.flt(invoice.base_grand_total),
+            "base_rounded_total": frappe.utils.flt(invoice.base_rounded_total),
+            "rounding_adjustment": frappe.utils.flt(invoice.rounding_adjustment),
+            "base_rounding_adjustment": frappe.utils.flt(invoice.get("base_rounding_adjustment")),
+            "disable_rounded_total": frappe.utils.cint(invoice.get("disable_rounded_total")),
+            "line_count": len(invoice.items), "lines": [],
+        }
+        for line in invoice.items[:20]:
+            diagnostic["lines"].append({
+                "item_code": line.item_code, "qty": frappe.utils.flt(line.qty),
+                "amount": frappe.utils.flt(line.amount),
+                "base_amount": frappe.utils.flt(line.base_amount),
+                "base_net_amount": frappe.utils.flt(line.base_net_amount),
+            })
+        frappe.throw("Invoice base total differs from cash exchange calculation. "
+            + json.dumps(diagnostic))
 
     modes = []
     mode_details = {}

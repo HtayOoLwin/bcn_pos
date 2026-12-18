@@ -1676,6 +1676,37 @@ class _LiveCartPageState extends State<LiveCartPage> {
     }
   }
 
+  Future<void> _copyOfflineSaleDetails(Map<String, dynamic> row) async {
+    try {
+      final payload = Map<String, dynamic>.from(jsonDecode(row['payload'] as String) as Map);
+      Object? decodeField(String name) {
+        final value = payload[name];
+        return value is String ? jsonDecode(value) : value;
+      }
+      final detail = <String, dynamic>{
+        'request_id': row['request_id'],
+        'opening_entry': row['opening_entry'],
+        'status': row['status'],
+        'last_error': row['last_error'],
+        'customer': payload['customer'],
+        'posting_date': payload['posting_date'],
+        'posting_time': payload['posting_time'],
+        'expected_currency': payload['expected_currency'],
+        'expected_total': payload['expected_total'],
+        'expected_rate': payload['expected_rate'],
+        'expected_snapshot': decodeField('expected_snapshot'),
+        'items': decodeField('items'),
+        'tenders': decodeField('tenders'),
+        'change_currency': payload['change_currency'],
+        'change_amount': payload['change_amount'],
+      };
+      await Clipboard.setData(ClipboardData(text: const JsonEncoder.withIndent('  ').convert(detail)));
+      if (mounted) _showSearchError('Offline sale details copied.');
+    } catch (_) {
+      if (mounted) _showSearchError('Unable to read saved sale details. Do not clear local data.');
+    }
+  }
+
   Future<void> _showOfflineSales() async {
     await _refreshOfflineQueue();
     if (!mounted) return;
@@ -1687,6 +1718,9 @@ class _LiveCartPageState extends State<LiveCartPage> {
             for (final row in _offlineRows) ListTile(
               title: Text('${row['request_id']}'),
               subtitle: Text('${row['status']} · ${row['created_at']}\n${row['last_error'] ?? ''}'),
+              trailing: IconButton(tooltip: 'Copy saved sale details',
+                onPressed: () => _copyOfflineSaleDetails(row),
+                icon: const Icon(Icons.copy)),
             ),
           ])),
       actions: [
