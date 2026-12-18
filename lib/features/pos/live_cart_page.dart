@@ -22,6 +22,7 @@ import 'live_payment_dialog.dart';
 import 'live_payment_service.dart';
 import 'offline_checkout_service.dart';
 import 'offline_price_book.dart';
+import 'offline_data_dialog.dart';
 import 'live_payment_status_dialog.dart';
 import 'live_hold_service.dart';
 import 'live_hold_dialog.dart';
@@ -138,12 +139,14 @@ class _LiveCartPageState extends State<LiveCartPage> {
   }
 
   bool _customerSyncing = false;
+  String? _customerSyncError, _catalogSyncError;
   Future<void> _syncCustomers({bool force = false}) async {
     if (!mounted || _customerSyncing) return;
-    setState(() => _customerSyncing = true);
+    setState(() { _customerSyncing = true; _customerSyncError = null; });
     try {
       await _customerService.syncCache(force: force);
     } catch (error) {
+      if (mounted) setState(() => _customerSyncError = _diagnosticError(error));
       debugPrint('POS customer cache sync: ${error.runtimeType}');
     } finally {
       if (mounted) setState(() => _customerSyncing = false);
@@ -164,6 +167,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
     setState(() {
       _syncing = true;
       _syncLabel = 'Preparing local catalog';
+      _catalogSyncError = null;
     });
     try {
       final watch = Stopwatch()..start();
@@ -181,8 +185,13 @@ class _LiveCartPageState extends State<LiveCartPage> {
       }
       if (kDebugMode) debugPrint('POS_SCAN catalog_ready=${_catalog.local.ready} prepare_ms=${watch.elapsedMilliseconds}');
       if (mounted) setState(() => _syncLabel = _catalog.local.ready ? 'Local catalog ready' : 'Online search');
-    } catch (_) {
-      if (mounted) setState(() => _syncLabel = 'Sync failed · Online search available');
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _syncLabel = 'Sync failed · Online search available';
+          _catalogSyncError = _diagnosticError(error);
+        });
+      }
     } finally {
       if (mounted) setState(() => _syncing = false);
     }
@@ -1128,12 +1137,24 @@ class _LiveCartPageState extends State<LiveCartPage> {
   late final _offlinePrices = OfflinePriceBookService(widget.session, widget.setup);
   final _pricingWanted = <(String, String)>{};
   bool _pricingSyncing = false;
-  String? _pricingError;
+  final _pricingErrors = <(String, String), String>{};
+  final _pricingCounts = <(String, String), int>{};
+  final _quoteErrors = <String, String>{};
+  (String, String)? _pricingActive;
+
+  String _diagnosticError(Object error) {
+    if (error is DioException && error.response?.statusCode == 404) {
+      return 'HTTP 404 · API or resource not found. Check the Server Script API Method and Enabled setting.';
+    }
+    return error is DioException || error is FormatException
+        ? LivePaymentService.describe(error) : error.toString();
+  }
 
   void _queueOfflinePricing({bool includePresets = false, bool force = false}) {
     if (!mounted || _connectionStatus != 'Online') return;
     void add(String customer, String currency) {
       if (customer.isNotEmpty && LiveExchange.supports(currency) &&
+          _pricingActive != (customer, currency) &&
           (force || _offlinePrices.book(customer, currency) == null)) {
         _pricingWanted.add((customer, currency));
       }
@@ -1148,18 +1169,36 @@ class _LiveCartPageState extends State<LiveCartPage> {
 
   Future<void> _syncOfflinePricing() async {
     if (_pricingSyncing || !mounted || _connectionStatus != 'Online') return;
-    setState(() { _pricingSyncing = true; _pricingError = null; });
+    setState(() => _pricingSyncing = true);
     try {
       while (mounted && _connectionStatus == 'Online' && _pricingWanted.isNotEmpty) {
         final next = _pricingWanted.first;
         _pricingWanted.remove(next);
+        setState(() {
+          _pricingActive = next;
+          _pricingCounts[next] = 0;
+          _pricingErrors.remove(next);
+        });
         try {
-          await _offlinePrices.sync(next.$1, next.$2,
-            continueSync: () => mounted && _connectionStatus == 'Online');
-          if (mounted) setState(() {});
+          final count = await _offlinePrices.sync(next.$1, next.$2,
+            continueSync: () => mounted && _connectionStatus == 'Online',
+            onProgress: (count) {
+              if (mounted) setState(() => _pricingCounts[next] = count);
+            });
+          if (mounted) {
+            setState(() {
+              if (count == 0) {
+                _pricingErrors[next] = 'Sync interrupted before all price pages were prepared.';
+              } else {
+                _pricingCounts[next] = count;
+              }
+            });
+          }
         } catch (error) {
-          if (mounted) setState(() => _pricingError = LivePaymentService.describe(error));
+          if (mounted) setState(() => _pricingErrors[next] = _diagnosticError(error));
           debugPrint('Offline pricing ${next.$1}: $error');
+        } finally {
+          if (mounted) setState(() => _pricingActive = null);
         }
       }
     } finally {
@@ -1190,8 +1229,10 @@ class _LiveCartPageState extends State<LiveCartPage> {
     final customer = _customer.code;
     final currency = _primaryCurrency;
     final items = _offlineItems;
+    final key = _offlineCheckout.key(customer, currency, items);
     try {
       await _offlineCheckout.prepare(customer, currency, items);
+      _quoteErrors.remove(key);
       if (!mounted || revision != _previewRevision) return;
       if (_serverOffline) {
         _applyOfflinePreview();
@@ -1200,8 +1241,186 @@ class _LiveCartPageState extends State<LiveCartPage> {
       }
     } catch (error) {
       // The optional offline API must never block normal online checkout.
+      if (mounted) {
+        setState(() {
+          if (_quoteErrors.length >= 100) _quoteErrors.remove(_quoteErrors.keys.first);
+          _quoteErrors[key] = _diagnosticError(error);
+        });
+      }
       debugPrint('Offline quote preparation: ${LivePaymentService.describe(error)}');
     }
+  }
+
+  String _offlineCartIssue() {
+    if (_cart.isEmpty) return 'Scan an item to check pricing';
+    final customer = _customer.code;
+    final currency = _primaryCurrency;
+    final key = _offlineCheckout.key(customer, currency, _offlineItems);
+    if (_offlineCheckout.cached(key) != null) return 'Exact cart quote ready';
+    final book = _offlinePrices.cachedBook(customer, currency);
+    if (book == null) {
+      final scope = (customer, currency);
+      if (_pricingActive == scope || _pricingWanted.contains(scope)) {
+        return 'Customer prices are still syncing';
+      }
+      return _pricingErrors.containsKey(scope)
+          ? 'Customer price sync failed' : 'Customer price book not prepared';
+    }
+    final result = book.evaluate(key, _offlineItems, DateTime.now());
+    return result.issue ?? 'Cart price ready';
+  }
+
+  List<OfflineDataCheck> _offlineDataChecks() {
+    final ready = OfflineDataStatus.ready;
+    final missing = OfflineDataStatus.missing;
+    final warning = OfflineDataStatus.warning;
+    final syncing = OfflineDataStatus.syncing;
+    final setup = widget.setup;
+    final now = DateTime.now();
+    String date(DateTime? value) => value == null ? 'Never' :
+        DateFormat('dd/MM/yyyy HH:mm').format(value.toLocal());
+    final customer = _customer.code;
+    final currency = _primaryCurrency;
+    final exactKey = _offlineCheckout.key(customer, currency, _offlineItems);
+    final exact = _cart.isEmpty ? null : _offlineCheckout.cached(exactKey);
+    final book = _offlinePrices.book(customer, currency);
+    final quote = _offlineQuote;
+    final itemsReady = _catalog.local.ready && _catalog.local.cachedCount > 0;
+    final customersReady = _customerService.cacheReady && _customerService.cachedCount > 0;
+    final checks = <OfflineDataCheck>[
+      OfflineDataCheck('Offline cart calculation',
+        _cart.isEmpty ? 'Scan an item to check calculation'
+          : quote != null ? 'Ready · ${quote.currency} ${quote.total}'
+          : '${_offlineCartIssue()}'
+            '${_pricingErrors[(customer, currency)] == null ? '' : '\nPrice sync error: ${_pricingErrors[(customer, currency)]}'}',
+        _cart.isEmpty ? warning : quote != null ? ready : missing),
+      OfflineDataCheck('ERPNext connection', _connectionStatus,
+        _connectionStatus == 'Online' ? ready : warning),
+      OfflineDataCheck('POS Profile / Open Shift',
+        '${setup.profile} · ${setup.openingEntry ?? 'No open shift'}',
+        setup.openingEntry == null ? missing : ready),
+      OfflineDataCheck('Item & barcode cache',
+        '${_catalog.local.cachedCount} cached items · expires: ${date(_catalog.local.validUntil)}'
+        '${_catalogSyncError == null ? '' : '\nLast error: $_catalogSyncError'}',
+        _syncing ? syncing : itemsReady ? ready : missing),
+      OfflineDataCheck('Customer cache',
+        '${_customerService.cachedCount} customers · last saved: ${date(_customerService.cachedAt)}'
+        '${_customerSyncError == null ? '' : '\nLast error: $_customerSyncError'}',
+        _customerSyncing ? syncing : customersReady ? ready : missing),
+      OfflineDataCheck('Selected customer',
+        '${_customer.name} · $customer · $currency'
+        '\n${_customerService.hasCachedCustomer(customer) ? 'Available in customer cache' : 'Not available in a valid customer cache'}',
+        _customerService.hasCachedCustomer(customer) ? ready : warning),
+      OfflineDataCheck('USD/KHR display exchange rate',
+        _exchange == null ? (_exchangeError ?? 'Not loaded') : '1 USD = ${_exchange!.usdToKhr} KHR',
+        _exchangeLoading ? syncing : _exchange != null ? ready : missing),
+    ];
+
+    final scopes = <(String, String)>{(customer, currency), ('Walk In USD', 'USD'), ('Walk In KHR', 'KHR')};
+    for (final scope in scopes) {
+      final cached = _offlinePrices.cachedBook(scope.$1, scope.$2);
+      final active = _pricingActive == scope;
+      final waiting = _pricingWanted.contains(scope);
+      final queued = waiting && _connectionStatus == 'Online';
+      final isReady = cached?.validAt(now) == true;
+      final error = _pricingErrors[scope];
+      final count = cached?.prices.length ?? _pricingCounts[scope] ?? 0;
+      final detail = <String>[
+        if (active) 'Preparing item prices · $count received',
+        if (waiting && !active) queued ? 'Waiting for price sync' : 'Waiting for online connection',
+        if (cached != null) ...[
+          'Price List: ${cached.priceList.isEmpty ? 'Not reported' : cached.priceList}',
+          '$count eligible item/UOM prices · synced: ${date(cached.receivedAt)}',
+          if (!isReady) 'Expired: reconnect and sync prices',
+        ] else if (!active && !queued)
+          '$count received · no complete price book in this session',
+        if (error != null) 'Last error: $error',
+      ].join('\n');
+      checks.add(OfflineDataCheck('Price book · ${scope.$1} (${scope.$2})', detail,
+        active || queued ? syncing : isReady ? ready : missing));
+    }
+    checks.add(OfflineDataCheck('Exact online cart quote',
+      _cart.isEmpty ? 'No cart to verify' : exact != null
+        ? 'Verified · ${exact.currency} ${exact.total}'
+        : _quoteErrors[exactKey] ?? 'Not prepared or expired (30 minutes / server date).',
+      exact != null ? ready : warning));
+
+    final policy = book?.policy;
+    final rate = quote?.rate.toString() ?? policy?['usd_to_khr']?.toString();
+    checks.add(OfflineDataCheck('Verified checkout exchange rate',
+      rate == null ? 'No valid price book or exact quote' : '1 USD = $rate KHR',
+      rate == null ? missing : ready));
+    final rawModes = policy?['modes'];
+    final rawDetails = policy?['mode_details'];
+    final modes = quote?.modes ?? (rawModes is List
+        ? List<String>.from(rawModes) : <String>[]);
+    final modeDetails = quote?.modeDetails ?? (rawDetails is Map
+        ? Map<String, dynamic>.from(rawDetails) : <String, dynamic>{});
+    checks.add(OfflineDataCheck('Cash mode & payment account · $currency',
+      modes.isEmpty ? 'No verified same-currency cash mode' : modes.map((mode) {
+        final info = modeDetails[mode];
+        return '$mode · ${info is Map ? info['account'] ?? 'Missing account' : 'Missing account'}';
+      }).join('\n'), modes.isEmpty ? missing : ready));
+    final taxes = quote?.snapshot['taxes'] ?? policy?['taxes'];
+    checks.add(OfflineDataCheck('Tax configuration',
+      taxes is! List ? 'No verified tax configuration'
+        : taxes.isEmpty ? 'Verified · no taxes'
+        : taxes.whereType<Map>().map((tax) =>
+          '${tax['account_head']} · ${tax['rate']}% · ${tax['charge_type']}').join('\n'),
+      taxes is List ? ready : missing));
+
+    if (_cart.isNotEmpty) {
+      for (final row in _cart) {
+        final item = row.item;
+        final preparedRate = book?.prices[(item.code, item.uom)];
+        final quoteLines = quote?.snapshot['items'];
+        Map? exactLine;
+        if (quoteLines is List) {
+          for (final line in quoteLines.whereType<Map>()) {
+            if (line['item_code'] == item.code && line['uom'] == item.uom) {
+              exactLine = line;
+              break;
+            }
+          }
+        }
+        final price = exactLine?['rate']?.toString() ?? preparedRate?.toString();
+        checks.add(OfflineDataCheck('Cart item · ${item.code} · ${item.uom}',
+          '${item.name} · Qty ${row.qty}\n${price == null
+            ? 'Missing prepared price for $customer ($currency). Check Item Price, UOM, validity dates and eligibility.' : '$currency $price per ${item.uom}'}',
+          price == null ? missing : ready));
+      }
+    }
+    checks.add(OfflineDataCheck('Local payment storage',
+      _offlineSaveUncertain ? 'Previous offline save is unverified. Do not collect cash again.'
+        : _hasPendingPayment ? 'Resolve the previous online payment first'
+        : _offlineQueueReady ? '${_offlineRows.length} paid sales awaiting sync'
+        : 'Unable to verify local outbox',
+      _offlineQueueReady && !_offlineSaveUncertain && !_hasPendingPayment ? ready : missing));
+    if (!_offlineRecallAllowed) {
+      checks.add(OfflineDataCheck('Recalled sale', 'Online status verification required before offline payment.', missing));
+    }
+    return checks;
+  }
+
+  bool get _canSyncOfflineData => mounted && !_busy && _connectionStatus == 'Online' &&
+      !_pricingSyncing && !_customerSyncing && !_syncing && !_exchangeLoading;
+
+  void _syncOfflineData() {
+    if (!_canSyncOfflineData) return;
+    unawaited(_syncCatalog(force: true));
+    unawaited(_syncCustomers(force: true));
+    unawaited(_loadExchange());
+    _queueOfflinePricing(includePresets: true, force: true);
+    if (_cart.isNotEmpty) unawaited(_prepareOfflineQuote(_previewRevision));
+  }
+
+  Future<void> _showOfflineData() async {
+    if (_busy || !mounted) return;
+    await showDialog<void>(context: context, builder: (_) => OfflineDataDialog(
+      readChecks: _offlineDataChecks, canSync: () => _canSyncOfflineData,
+      onSync: _syncOfflineData,
+    ));
+    if (mounted) _restoreScanFocus();
   }
 
   void _applyOfflinePreview() {
@@ -1212,7 +1431,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
       _comparisonLoading = false;
       _preview = null;
       _secondaryPreview = null;
-      _previewError = 'Offline · cart needs prepared prices or an online quote';
+      _previewError = 'Offline · ${_offlineCartIssue()} (Offline Data)';
       if (quote != null) {
         final data = quote.snapshot;
         final subtotal = Decimal.parse(data['subtotal'].toString());
@@ -1954,12 +2173,11 @@ class _LiveCartPageState extends State<LiveCartPage> {
                     : _syncLabel, style: const TextStyle(color: muted, fontSize: 12))),
                 _connectionIndicator(),
                 if (_offlineQuote != null && !_serverOffline) const Text('Offline quote ready', style: TextStyle(color: green, fontSize: 12)),
-                Tooltip(message: _pricingError ?? 'Prepare offline prices for the selected customer and USD/KHR walk-in customers.',
-                  child: TextButton(onPressed: _pricingSyncing || _connectionStatus != 'Online' ? null :
-                    () => _queueOfflinePricing(includePresets: true, force: true),
-                    child: Text(_pricingSyncing ? 'Syncing prices…' :
-                      _offlinePrices.book(_customer.code, _primaryCurrency) != null
-                        ? 'Offline prices ready' : 'Sync offline prices'))),
+                TextButton.icon(onPressed: _busy ? null : _showOfflineData,
+                  icon: Icon(_offlinePrices.book(_customer.code, _primaryCurrency) != null
+                    ? Icons.check_circle_outline : Icons.storage,
+                    size: 16, color: _offlinePrices.book(_customer.code, _primaryCurrency) != null ? green : muted),
+                  label: Text(_pricingSyncing ? 'Offline data · Syncing' : 'Offline Data')),
                 TextButton(onPressed: _busy || _offlineSyncing ? null : _showOfflineSales,
                   child: Text(_offlineSyncing ? 'Syncing sales…' : !_offlineQueueReady ? 'Sales storage unavailable' : 'Pending sales (${_offlineRows.length})')),
                 TextButton(onPressed: _customerSyncing || _serverOffline ? null : () => _syncCustomers(force: true),

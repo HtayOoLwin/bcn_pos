@@ -12,8 +12,9 @@ class OfflinePriceBook {
   OfflinePriceBook({
     required this.customer, required this.currency, required this.policy,
     required this.prices, required this.receivedAt, required this.serverTime,
+    this.priceList = '',
   });
-  final String customer, currency;
+  final String customer, currency, priceList;
   final Map<String, dynamic> policy;
   final Map<(String, String), Decimal> prices;
   final DateTime receivedAt, serverTime;
@@ -57,11 +58,18 @@ class OfflinePriceBook {
   static Decimal baseMoney(Decimal amount) =>
       roundToIncrement(amount, Decimal.parse('0.01'));
 
-  OfflineQuote? quote(String key, String items, DateTime now) {
-    if (!validAt(now)) return null;
+  OfflineQuote? quote(String key, String items, DateTime now) =>
+      evaluate(key, items, now).quote;
+
+  ({OfflineQuote? quote, String? issue}) evaluate(String key, String items, DateTime now) {
+    if (!validAt(now)) {
+      return (quote: null, issue: 'Customer price book expired (8 hours or server date changed).');
+    }
     try {
       final cart = jsonDecode(items);
-      if (cart is! List || cart.isEmpty || cart.length > 500) return null;
+      if (cart is! List || cart.isEmpty || cart.length > 500) {
+        throw const FormatException('Cart is empty or exceeds 500 lines.');
+      }
       final precision = currency == 'KHR' ? 0 : 2;
       final lines = <Map<String, dynamic>>[];
       final seen = <(String, String)>{};
@@ -69,17 +77,22 @@ class OfflinePriceBook {
       for (final raw in cart) {
         if (raw is! Map || raw['item_code'] is! String || raw['uom'] is! String ||
             raw['qty'] is! int) {
-          return null;
+          throw const FormatException('Invalid item code, UOM or quantity in cart.');
         }
         final code = raw['item_code'] as String;
         final uom = raw['uom'] as String;
         final qty = raw['qty'] as int;
         final unit = prices[(code, uom)];
-        if (unit == null || qty <= 0 || qty > 1000000 || !seen.add((code, uom))) {
-          return null;
+        if (unit == null) {
+          throw FormatException('Missing prepared price: $code ($uom) in $currency.');
+        }
+        if (qty <= 0 || qty > 1000000 || !seen.add((code, uom))) {
+          throw FormatException('Invalid or duplicate cart quantity: $code ($uom).');
         }
         final amount = unit * Decimal.fromInt(qty);
-        if (!exactMoney(amount, precision)) return null;
+        if (!exactMoney(amount, precision)) {
+          throw FormatException('Unsupported amount precision: $code ($uom) in $currency.');
+        }
         subtotal += amount;
         lines.add({'item_code': code, 'uom': uom, 'qty': qty,
           'rate': unit.toString(), 'amount': amount.toString(),
@@ -93,7 +106,9 @@ class OfflinePriceBook {
         final rawAmount = ratio(subtotal * number(tax['rate']), Decimal.fromInt(100));
         // Precision is exported from the same ERPNext tax row.
         final taxScale = tax.remove('precision');
-        if (taxScale is! int || taxScale < 0 || taxScale > 6) return null;
+        if (taxScale is! int || taxScale < 0 || taxScale > 6) {
+          throw FormatException('Invalid tax precision: ${tax['account_head']}.');
+        }
         final quantum = Decimal.parse(taxScale == 0 ? '1' : '0.${List.filled(taxScale - 1, '0').join()}1');
         final amount = roundToIncrement(rawAmount, quantum);
         grand += amount;
@@ -104,12 +119,14 @@ class OfflinePriceBook {
       final payable = rounded == Decimal.zero ? grand : rounded;
       if (payable <= Decimal.zero || payable > Decimal.parse('1000000000000') ||
           !exactMoney(payable, precision)) {
-        return null;
+        throw FormatException('Payable amount $payable is not valid for $currency.');
       }
       final conversion = number(policy['conversion_rate']);
       final fx = number(policy['usd_to_khr']);
       final base = baseMoney(payable * conversion);
-      if (base != baseMoney(currency == 'USD' ? payable : ratio(payable, fx))) return null;
+      if (base != baseMoney(currency == 'USD' ? payable : ratio(payable, fx))) {
+        throw const FormatException('Invoice conversion rate and USD/KHR base amount do not match.');
+      }
       // Python's strict server snapshot comparison expects JSON numbers,
       // not strings. Convert only after all exact decimal calculations.
       num numeric(Decimal n) => num.parse(n.toString());
@@ -127,12 +144,14 @@ class OfflinePriceBook {
         'base_payable': numeric(base), 'conversion_rate': numeric(conversion),
         'items': lines, 'taxes': taxes,
       };
-      return OfflineQuote(key, {
+      return (quote: OfflineQuote(key, {
         'currency': currency, 'payable': numeric(payable), 'usd_to_khr': numeric(fx),
         'snapshot': snapshot, 'modes': policy['modes'], 'mode_details': policy['mode_details'],
-      }, receivedAt, serverTime, maxAge: lifetime);
-    } catch (_) {
-      return null;
+      }, receivedAt, serverTime, maxAge: lifetime), issue: null);
+    } on FormatException catch (error) {
+      return (quote: null, issue: error.message.toString());
+    } catch (error) {
+      return (quote: null, issue: 'Offline calculation failed: ${error.runtimeType}.');
     }
   }
 }
@@ -143,8 +162,10 @@ class OfflinePriceBookService {
   final PosBootstrap setup;
   final _books = <(String, String), OfflinePriceBook>{};
 
+  OfflinePriceBook? cachedBook(String customer, String currency) => _books[(customer, currency)];
+
   OfflinePriceBook? book(String customer, String currency) {
-    final value = _books[(customer, currency)];
+    final value = cachedBook(customer, currency);
     return value?.validAt(DateTime.now()) == true ? value : null;
   }
 
@@ -169,6 +190,9 @@ class OfflinePriceBookService {
       );
       if (!continueSync()) return 0;
       final data = response.data?['message'];
+      if (data is Map && data['currency'] != currency) {
+        throw FormatException('Customer currency mismatch: expected $currency, ERPNext returned ${data['currency']}.');
+      }
       if (data is! Map || data['status'] != 'Ready' || data['request_id'] != id ||
           data['customer'] != customer || data['currency'] != currency ||
           data['opening_entry'] != setup.openingEntry || data['pos_profile'] != setup.profile ||
@@ -238,7 +262,8 @@ class OfflinePriceBookService {
       }
     }
     final book = OfflinePriceBook(customer: customer, currency: currency,
-      policy: policy, prices: prices, receivedAt: receivedAt, serverTime: serverTime);
+      policy: policy, prices: prices, receivedAt: receivedAt, serverTime: serverTime,
+      priceList: priceList ?? '');
     if (!book.validAt(DateTime.now())) throw const FormatException('Offline price book already expired.');
     if (_books.length >= 6) _books.remove(_books.keys.first);
     _books[(customer, currency)] = book;

@@ -38,4 +38,14 @@ void main() {
     expect(usd.quote('missing', cart(1, 'unknown'), now), isNull);
     expect(usd.quote('expired', cart(1), now.add(const Duration(hours: 8))), isNull);
   });
+  test('diagnostic gives exact missing item and expiry reasons', () {
+    final usd = book('USD', '2.50');
+    final missing = usd.evaluate('missing', cart(1, 'UNKNOWN-001'), now);
+    expect(missing.quote, isNull);
+    expect(missing.issue, contains('UNKNOWN-001 (Nos)'));
+    final expired = usd.evaluate('expired', cart(1), now.add(const Duration(hours: 8)));
+    expect(expired.quote, isNull);
+    expect(expired.issue, contains('expired'));
+    expect(usd.evaluate('ok', cart(2), now).issue, isNull);
+  });
 }

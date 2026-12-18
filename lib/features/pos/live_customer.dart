@@ -19,6 +19,9 @@ class LiveCustomerService {
 
   List<Customer> _cached = [];
   DateTime? _cachedAt;
+  int get cachedCount => _cached.length;
+  DateTime? get cachedAt => _cachedAt;
+  bool hasCachedCustomer(String code) => cacheReady && _cached.any((row) => row.code == code);
   bool get cacheReady => _cachedAt != null &&
       DateTime.now().difference(_cachedAt!) < const Duration(hours: 24);
 

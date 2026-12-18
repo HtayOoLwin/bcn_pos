@@ -16,6 +16,9 @@ class LocalCatalog {
   bool _syncing = false;
   bool _ready = false;
   DateTime? _validUntil;
+  int _cachedCount = 0;
+  int get cachedCount => _cachedCount;
+  DateTime? get validUntil => _validUntil;
   static const maxAge = Duration(hours: 24);
 
   bool get ready => _ready && !_closed &&
@@ -41,6 +44,7 @@ class LocalCatalog {
     final meta = db.select('SELECT completed_at FROM catalog_meta WHERE scope = ?', [_scope]);
     if (meta.isNotEmpty) {
       _validUntil = DateTime.fromMillisecondsSinceEpoch(meta.first['completed_at'] as int).add(maxAge);
+      _cachedCount = db.select('SELECT COUNT(*) AS n FROM catalog_items i JOIN catalog_meta m ON i.scope=m.scope AND i.generation=m.generation WHERE m.scope=?', [_scope]).single['n'] as int;
       _ready = true;
       warmUpBarcode();
     }
@@ -132,6 +136,7 @@ class LocalCatalog {
       }
       _ready = true;
       _validUntil = started.add(maxAge);
+      _cachedCount = count;
       warmUpBarcode();
     } catch (_) {
       final db = _db;

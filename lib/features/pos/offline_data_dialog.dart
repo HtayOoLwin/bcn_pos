@@ -1,0 +1,111 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import '../../core/theme.dart';
+
+enum OfflineDataStatus { ready, warning, missing, syncing }
+
+class OfflineDataCheck {
+  const OfflineDataCheck(this.title, this.detail, this.status);
+  final String title, detail;
+  final OfflineDataStatus status;
+}
+
+class OfflineDataDialog extends StatefulWidget {
+  const OfflineDataDialog({super.key, required this.readChecks,
+    required this.canSync, required this.onSync});
+  final List<OfflineDataCheck> Function() readChecks;
+  final bool Function() canSync;
+  final VoidCallback onSync;
+
+  @override
+  State<OfflineDataDialog> createState() => _OfflineDataDialogState();
+}
+
+class _OfflineDataDialogState extends State<OfflineDataDialog> {
+  Timer? _timer;
+  bool _copied = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  (Color, IconData, String) _visual(OfflineDataStatus status) => switch (status) {
+    OfflineDataStatus.ready => (green, Icons.check_circle_outline, 'Ready'),
+    OfflineDataStatus.warning => (const Color(0xffa16207), Icons.warning_amber_rounded, 'Check'),
+    OfflineDataStatus.missing => (red, Icons.error_outline, 'Missing'),
+    OfflineDataStatus.syncing => (blue, Icons.sync, 'Syncing'),
+  };
+
+  Future<void> _copy(List<OfflineDataCheck> checks) async {
+    final report = checks.map((check) =>
+      '${check.title} [${_visual(check.status).$3}]\n${check.detail}').join('\n\n');
+    await Clipboard.setData(ClipboardData(text: report));
+    if (mounted) setState(() => _copied = true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final checks = widget.readChecks();
+    final size = MediaQuery.sizeOf(context);
+    return AlertDialog(
+      title: const Row(children: [
+        Icon(Icons.storage, color: blue),
+        SizedBox(width: 8),
+        Expanded(child: Text('Offline Data Diagnostics')),
+      ]),
+      content: SizedBox(
+        width: (size.width - 80).clamp(250.0, 760.0).toDouble(),
+        height: (size.height - 180).clamp(200.0, 600.0).toDouble(),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          const Text('Inspect prepared data and the exact reason an offline cart cannot be paid.',
+            style: TextStyle(color: muted, fontSize: 13)),
+          const SizedBox(height: 8),
+          Expanded(child: ListView.separated(
+            itemCount: checks.length,
+            separatorBuilder: (_, _) => const Divider(height: 1),
+            itemBuilder: (context, index) {
+              final check = checks[index];
+              final (color, icon, label) = _visual(check.status);
+              return Padding(padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Icon(icon, color: color, size: 21),
+                  const SizedBox(width: 9),
+                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(check.title, style: const TextStyle(fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 3),
+                    SelectableText(check.detail, style: const TextStyle(fontSize: 12, color: muted)),
+                  ])),
+                  const SizedBox(width: 8),
+                  Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(color: color.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(6)),
+                    child: Text(label, style: TextStyle(color: color, fontSize: 12,
+                      fontWeight: FontWeight.w600))),
+                ]));
+            },
+          )),
+        ]),
+      ),
+      actions: [
+        OutlinedButton.icon(onPressed: () => _copy(checks),
+          icon: const Icon(Icons.copy, size: 17), label: Text(_copied ? 'Copied' : 'Copy details')),
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close')),
+        FilledButton.icon(onPressed: widget.canSync() ? () {
+          widget.onSync();
+          setState(() => _copied = false);
+        } : null, icon: const Icon(Icons.sync), label: const Text('Sync offline data')),
+      ],
+    );
+  }
+}
