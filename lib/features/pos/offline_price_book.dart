@@ -20,6 +20,11 @@ class OfflinePriceBook {
   final DateTime receivedAt, serverTime;
   static const lifetime = Duration(hours: 8);
 
+  bool requiresPromotionQuote(String code) {
+    final excluded = policy['excluded_promotion_items'];
+    return excluded is List && excluded.contains(code);
+  }
+
   bool validAt(DateTime now) {
     final age = now.difference(receivedAt);
     if (age.isNegative || age >= lifetime) return false;
@@ -82,6 +87,9 @@ class OfflinePriceBook {
         final code = raw['item_code'] as String;
         final uom = raw['uom'] as String;
         final qty = raw['qty'] as int;
+        if (requiresPromotionQuote(code)) {
+          throw FormatException('Promotion item $code requires a verified exact online cart quote.');
+        }
         final unit = prices[(code, uom)];
         if (unit == null) {
           throw FormatException('Missing prepared price: $code ($uom) in $currency.');
@@ -175,7 +183,7 @@ class OfflinePriceBookService {
     final id = const Uuid().v4();
     final receivedAt = DateTime.now();
     DateTime? serverTime;
-    String? postingDate, policyJson, priceList;
+    String? postingDate, policyJson, priceList, promotionScopeJson;
     Map<String, dynamic>? policy;
     final prices = <(String, String), Decimal>{};
     var after = '';
@@ -206,10 +214,24 @@ class OfflinePriceBookService {
       if (postingDate != data['posting_date'] || priceList != data['price_list']) {
         throw const FormatException('Offline price configuration changed during sync.');
       }
+      final excluded = data['excluded_promotion_items'];
+      final rules = data['promotion_rules'];
+      if (excluded != null && (excluded is! List ||
+          excluded.any((code) => code is! String || code.isEmpty))) {
+        throw const FormatException('Invalid promotion exclusion list.');
+      }
+      final scope = jsonEncode([excluded, rules]);
+      if (promotionScopeJson != null && promotionScopeJson != scope) {
+        throw const FormatException('Pricing Rules changed during price sync.');
+      }
+      promotionScopeJson = scope;
       final rawPolicy = data['policy'];
       if (rawPolicy != null) {
         if (rawPolicy is! Map) throw const FormatException('Invalid offline pricing policy.');
         final incoming = Map<String, dynamic>.from(rawPolicy);
+        if (jsonEncode(incoming['excluded_promotion_items']) != jsonEncode(excluded)) {
+          throw const FormatException('Pricing Rule exclusions differ from policy.');
+        }
         final encoded = jsonEncode(incoming);
         if (policyJson != null && policyJson != encoded) {
           throw const FormatException('Offline tax, currency or payment setup changed.');
@@ -223,7 +245,8 @@ class OfflinePriceBookService {
         }
         final key = (row['item_code'] as String, row['uom'] as String);
         final rate = OfflinePriceBook.number(row['rate']);
-        if (rate <= Decimal.zero || prices.containsKey(key)) {
+        if (rate <= Decimal.zero || prices.containsKey(key) ||
+            (excluded is List && excluded.contains(key.$1))) {
           throw const FormatException('Duplicate or invalid offline item price.');
         }
         prices[key] = rate;

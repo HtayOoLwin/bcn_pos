@@ -67,11 +67,30 @@ customer.check_permission("read")
 if customer.disabled:
     frappe.throw("Offline customer is disabled")
 
-# Quantity-/customer-dependent rules may change a price after adding a line.
-# Only prepare general offline prices when no selling pricing rule or sales
-# tax rule is active. Never silently disable rules on the submitted invoice.
-if frappe.db.exists("Pricing Rule", {"disable": 0, "selling": 1}):
-    frappe.throw("Offline price book requires no active selling Pricing Rules; use exact online quotes for this setup")
+# A strictly item-local, same-item product promotion cannot affect carts
+# containing none of its trigger items. Exclude ALL UOMs of those items,
+# even at qty 1. Cross-item/cart-wide/conditional rules still fail closed.
+# Do not disable Pricing Rules in ERPNext or on the invoice.
+excluded_promotion_items = []
+promotion_rules = []
+for entry in frappe.get_all("Pricing Rule", filters={"disable": 0, "selling": 1},
+        fields=["name"], order_by="name asc", limit_page_length=0):
+    rule = frappe.get_doc("Pricing Rule", entry.name)
+    if (rule.apply_on != "Item Code" or rule.price_or_product_discount != "Product"
+        or not rule.same_item or rule.get("free_item")
+        or rule.get("mixed_conditions") or rule.get("is_cumulative")
+        or rule.get("apply_rule_on_other") or rule.get("condition")
+        or rule.get("other_item_code") or rule.get("other_item_group") or rule.get("other_brand")
+        or rule.get("min_amt") or rule.get("max_amt") or not rule.get("items")):
+        frappe.throw("Offline price book cannot isolate Pricing Rule " + rule.name
+            + "; use exact online quotes for this setup")
+    for target in rule.get("items"):
+        if not target.item_code:
+            frappe.throw("Offline price book cannot isolate empty Item Code in " + rule.name)
+        if target.item_code not in excluded_promotion_items:
+            excluded_promotion_items.append(target.item_code)
+    promotion_rules.append({"name": rule.name, "modified": str(rule.modified)})
+excluded_promotion_items = sorted(excluded_promotion_items)
 if frappe.db.exists("Tax Rule", {"tax_type": "Sales"}):
     frappe.throw("Offline price book requires no Sales Tax Rules; use exact online quotes for this setup")
 if profile.hide_unavailable_items:
@@ -125,6 +144,8 @@ if codes:
 items = []
 expected_rates = {}
 for row in page:
+    if row.name in excluded_promotion_items:
+        continue
     prices = candidates.get(row.name) or []
     if len(prices) == 1 and (not row.sales_uom or row.sales_uom == row.stock_uom):
         price = prices[0]
@@ -137,7 +158,8 @@ result = {"status": "Ready", "request_id": request_id, "customer": customer.name
     "pos_profile": profile.name, "opening_entry": opening.name, "currency": expected_currency,
     "posting_date": posting_date, "posting_time": posting_time, "price_list": price_list,
     "next_after": page[-1].name if page else after, "done": len(page) < page_size,
-    "rows": [], "policy": None}
+    "rows": [], "policy": None,
+    "excluded_promotion_items": excluded_promotion_items, "promotion_rules": promotion_rules}
 if items:
     invoice = frappe.get_doc({
         "doctype": "POS Invoice",
@@ -257,5 +279,6 @@ if items:
     result["rows"] = eligible
     result["policy"] = {"currency": currency, "usd_to_khr": rate, "conversion_rate": conversion,
         "rounding_increment": fraction, "modes": cash_modes,
-        "mode_details": {mode: mode_details[mode] for mode in cash_modes}, "taxes": taxes}
+        "mode_details": {mode: mode_details[mode] for mode in cash_modes}, "taxes": taxes,
+        "excluded_promotion_items": excluded_promotion_items}
 frappe.response["message"] = result

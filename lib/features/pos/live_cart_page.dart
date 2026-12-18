@@ -1392,6 +1392,9 @@ class _LiveCartPageState extends State<LiveCartPage> {
         if (cached != null) ...[
           'Price List: ${cached.priceList.isEmpty ? 'Not reported' : cached.priceList}',
           '$count eligible item/UOM prices · synced: ${date(cached.receivedAt)}',
+          if (cached.policy['excluded_promotion_items'] is List &&
+              (cached.policy['excluded_promotion_items'] as List).isNotEmpty)
+            'Promotion items needing exact quote: ${(cached.policy['excluded_promotion_items'] as List).join(', ')}',
           if (!isReady) 'Expired: reconnect and sync prices',
         ] else if (!active && !queued)
           '$count received · no complete price book in this session',
@@ -1447,7 +1450,10 @@ class _LiveCartPageState extends State<LiveCartPage> {
         final price = exactLine?['rate']?.toString() ?? preparedRate?.toString();
         checks.add(OfflineDataCheck('Cart item · ${item.code} · ${item.uom}',
           '${item.name} · Qty ${row.qty}\n${price == null
-            ? 'Missing prepared price for $customer ($currency). Check Item Price, UOM, validity dates and eligibility.' : '$currency $price per ${item.uom}'}',
+            ? book?.requiresPromotionQuote(item.code) == true
+              ? 'Promotion item: prepare an exact online cart quote.'
+              : 'Missing prepared price for $customer ($currency). Check Item Price, UOM, validity dates and eligibility.'
+            : '$currency $price per ${item.uom}'}',
           price == null ? missing : ready));
       }
     }

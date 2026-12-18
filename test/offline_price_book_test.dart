@@ -5,13 +5,14 @@ import 'package:bcn_pos/features/pos/offline_price_book.dart';
 
 void main() {
   final now = DateTime.utc(2026, 12, 18, 9);
-  OfflinePriceBook book(String currency, String rate, {bool tax = false}) => OfflinePriceBook(
+  OfflinePriceBook book(String currency, String rate, {bool tax = false, List<String> excluded = const []}) => OfflinePriceBook(
     customer: 'Walk In $currency', currency: currency,
     receivedAt: now, serverTime: now,
     prices: {('ITEM-001', 'Nos'): Decimal.parse(rate)},
     policy: {'currency': currency, 'usd_to_khr': 4000,
       'conversion_rate': currency == 'USD' ? 1 : 0.00025,
       'rounding_increment': 0, 'modes': ['Cash'],
+      'excluded_promotion_items': excluded,
       'mode_details': {'Cash': {'enabled': true, 'type': 'Cash',
         'currency': currency, 'account': 'Cash $currency'}},
       'taxes': tax ? [{'account_head': 'Tax', 'charge_type': 'On Net Total',
@@ -37,6 +38,19 @@ void main() {
     expect(usd.quote('next', cart(4), now)!.total, Decimal.parse('10'));
     expect(usd.quote('missing', cart(1, 'unknown'), now), isNull);
     expect(usd.quote('expired', cart(1), now.add(const Duration(hours: 8))), isNull);
+  });
+  test('promotion item cannot use a general price even when a rate exists', () {
+    final usd = book('USD', '2.50', excluded: ['ITEM-001']);
+    final result = usd.evaluate('promotion', cart(2), now);
+    expect(result.quote, isNull);
+    expect(result.issue, contains('Promotion item ITEM-001'));
+    expect(result.issue, contains('exact online cart quote'));
+  });
+  test('a different promotion does not block a normal cart', () {
+    final usd = book('USD', '2.50', excluded: ['LOAD-000002']);
+    expect(usd.evaluate('normal', cart(2), now).quote!.total, Decimal.parse('5'));
+    expect(usd.evaluate('promo', cart(2, 'LOAD-000002'), now).issue,
+      contains('Promotion item LOAD-000002'));
   });
   test('diagnostic gives exact missing item and expiry reasons', () {
     final usd = book('USD', '2.50');
