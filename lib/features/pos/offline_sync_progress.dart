@@ -1,11 +1,23 @@
 import 'package:intl/intl.dart';
 
+/// Independent batch schedule for each customer/currency sync.
+class OfflinePriceBatch {
+  static const sizes = [500, 250, 125, 50, 25];
+
+  static int? smaller(int current) {
+    final index = sizes.indexOf(current);
+    return index >= 0 && index + 1 < sizes.length ? sizes[index + 1] : null;
+  }
+}
+
 /// A sync may scan more items than it can safely export as eligible prices.
 /// The first-page total is informational; only the committed cache is Ready.
 class OfflineSyncProgress {
-  const OfflineSyncProgress({this.processed, this.total, this.pages = 0});
-  final int? processed, total;
+  const OfflineSyncProgress({this.processed, this.total, this.pages = 0,
+    this.batchSize, this.retrying = false});
+  final int? processed, total, batchSize;
   final int pages;
+  final bool retrying;
 
   double? get fraction {
     final done = processed;
@@ -23,15 +35,16 @@ class OfflineSyncProgress {
   }
 
   String get label {
+    final batch = batchSize == null ? '' : ' · ${retrying ? 'Retrying with batch' : 'Requested batch'} $batchSize';
     final format = NumberFormat.decimalPattern('en_US');
     final done = processed;
     final count = total;
     final value = fraction;
-    if (done == null) return '$pages pages received · total unavailable';
+    if (done == null) return '$pages pages received · total unavailable$batch';
     if (value == null || count == null) {
-      return '${format.format(done)} checked · $pages pages · total unavailable';
+      return '${format.format(done)} checked · $pages pages · total unavailable$batch';
     }
     return '${format.format(done)} / ${format.format(count)} checked '
-        '· ${(value * 100).toStringAsFixed(1)}% · $pages pages';
+        '· ${(value * 100).toStringAsFixed(1)}% · $pages pages$batch';
   }
 }

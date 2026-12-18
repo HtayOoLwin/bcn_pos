@@ -2,6 +2,23 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:bcn_pos/features/pos/offline_sync_progress.dart';
 
 void main() {
+  test('adaptive batch sizes decrease to 25 without going below it', () {
+    expect(OfflinePriceBatch.sizes, [500, 250, 125, 50, 25]);
+    for (var i = 0; i < OfflinePriceBatch.sizes.length - 1; i++) {
+      expect(OfflinePriceBatch.smaller(OfflinePriceBatch.sizes[i]),
+        OfflinePriceBatch.sizes[i + 1]);
+    }
+    expect(OfflinePriceBatch.smaller(25), isNull);
+    expect(OfflinePriceBatch.smaller(999), isNull);
+  });
+
+  test('retry displays reduced batch without resetting progress', () {
+    const progress = OfflineSyncProgress(processed: 500, total: 2000,
+      pages: 1, batchSize: 250, retrying: true);
+    expect(progress.fraction, 0.25);
+    expect(progress.label, contains('Retrying with batch 250'));
+  });
+
   test('known total shows checked items and percentage', () {
     const progress = OfflineSyncProgress(processed: 50000, total: 200000, pages: 1000);
     expect(progress.fraction, 0.25);

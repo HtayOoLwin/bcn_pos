@@ -411,7 +411,9 @@ class OfflinePriceBookService {
     int pages = 0;
     // Use the API's existing maximum. Reduce the batch only when the server
     // times out; retry the same cursor because this endpoint is read-only.
-    var pageSize = 100;
+    var pageSize = OfflinePriceBatch.sizes.first;
+    onScanProgress?.call(OfflineSyncProgress(
+      processed: processed, total: total, pages: pages, batchSize: pageSize));
     while (continueSync()) {
       Response<Map<String, dynamic>> response;
       try {
@@ -426,10 +428,13 @@ class OfflinePriceBookService {
       } on DioException catch (error) {
         if (!continueSync()) return 0;
         final code = error.response?.statusCode;
-        if (pageSize > 25 &&
+        final smaller = OfflinePriceBatch.smaller(pageSize);
+        if (smaller != null &&
             (error.type == DioExceptionType.receiveTimeout ||
              code == 502 || code == 504)) {
-          pageSize ~/= 2;
+          pageSize = smaller;
+          onScanProgress?.call(OfflineSyncProgress(processed: processed,
+            total: total, pages: pages, batchSize: pageSize, retrying: true));
           continue;
         }
         rethrow;
@@ -502,7 +507,7 @@ class OfflinePriceBookService {
       onProgress?.call(prices.length);
       pages++;
       onScanProgress?.call(OfflineSyncProgress(
-        processed: processed, total: total, pages: pages));
+        processed: processed, total: total, pages: pages, batchSize: pageSize));
       if (data['done'] == true) break;
       final next = data['next_after'] as String;
       if (next.isEmpty || next == after) {
