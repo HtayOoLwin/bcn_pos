@@ -142,6 +142,7 @@ if bulk_mode:
     elif frappe.db.exists(group_tax_table.options, {"parenttype": "Item Group", "parentfield": "taxes"}):
         bulk_mode = False
 sync_mode = "bulk_simple_v2" if bulk_mode else "verified_v1"
+promotion_only = frappe.utils.cint(frappe.form_dict.get("promotion_only")) == 1
 after = frappe.form_dict.get("after") or ""
 page_size = min(2000 if bulk_mode else 500, max(1, frappe.utils.cint(frappe.form_dict.get("page_size") or 50)))
 filters = {"disabled": 0, "is_sales_item": 1, "has_variants": 0,
@@ -161,7 +162,7 @@ if profile.item_groups:
 # Count once at the beginning, with the same permission-aware Item filters.
 # Progress is informational: an unavailable total must not prevent sync.
 total_items = None
-if not after:
+if not after and not promotion_only:
     try:
         counts = frappe.get_list("Item", filters=filters,
             fields=[{"COUNT": "name", "as": "total"}], limit_page_length=1)
@@ -198,16 +199,18 @@ for table in (item_tax_table, group_tax_table):
     if table and table.options and table.options not in tax_tables:
         tax_tables.append(table.options)
 data_revision = None
-if not after or frappe.utils.cint(frappe.form_dict.get("check_revision")):
+if not promotion_only and (not after or frappe.utils.cint(frappe.form_dict.get("check_revision"))):
     try:
         data_revision = price_data_revision(posting_date, profile.name, opening.name, customer.name,
             price_list, expected_currency, rate, promotion_rules, sync_mode, tax_tables)
     except Exception:
         data_revision = None
 
-page = frappe.get_list("Item", filters=filters, fields=["name", "stock_uom", "sales_uom"],
-    order_by="name asc", limit_page_length=page_size)
-if not page and data_revision is None:
+page = []
+if not promotion_only:
+    page = frappe.get_list("Item", filters=filters, fields=["name", "stock_uom", "sales_uom"],
+        order_by="name asc", limit_page_length=page_size)
+if not promotion_only and not page and data_revision is None:
     try:
         data_revision = price_data_revision(posting_date, profile.name, opening.name, customer.name,
             price_list, expected_currency, rate, promotion_rules, sync_mode, tax_tables)
@@ -264,7 +267,8 @@ result = {"status": "Ready", "request_id": request_id, "customer": customer.name
     "rows": [], "policy": None,
     "total_items": total_items, "scanned_items": len(page), "page_size": page_size,
     "data_revision": data_revision, "price_sync_mode": sync_mode,
-    "excluded_promotion_items": excluded_promotion_items, "promotion_rules": promotion_rules}
+    "excluded_promotion_items": excluded_promotion_items, "promotion_rules": promotion_rules,
+    "promotion_only": promotion_only, "usd_to_khr": rate}
 if items:
     # Only the supported simple-price V2 path uses a bounded sample invoice.
     # Policy and representative rates are compared against ERPNext; actual
@@ -414,7 +418,7 @@ if items:
 # formula (currency, qty thresholds, dates and rounding can change eligibility).
 # No documents are inserted. Each supported quantity is separately verified.
 # Limit work at EOF; unprepared codes/quantities continue to require exact quotes.
-if not page and frappe.utils.cint(frappe.form_dict.get("include_promotion_quotes")):
+if not page and (promotion_only or frappe.utils.cint(frappe.form_dict.get("include_promotion_quotes"))):
     promotion_quotes = {}
     promotion_diagnostics = {}
     prepared_codes = 0
