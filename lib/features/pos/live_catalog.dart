@@ -128,6 +128,11 @@ class LiveCatalog {
             return [item];
           }
         }
+        if (localOnly && barcodeRows.isNotEmpty) {
+          // Keep ambiguous or unpriced barcode hits visible for the cashier.
+          // Do not auto-select a different item through text search.
+          return barcodeRows.map(LiveItem.fromMap).toList();
+        }
         // Preserve the online fallback for ambiguous barcodes or items
         // requiring special UOM/price handling.
         if (barcodeRows.isEmpty) {
@@ -149,10 +154,10 @@ class LiveCatalog {
       if (!local.ready) {
         throw const FormatException('Local catalog unavailable or expired. Reconnect and sync items.');
       }
-      return local.lookup(scanTerm(term), prefix: true, offset: offset)
-          .map(LiveItem.fromMap)
-          .where((item) => item.rate != null && item.currency == setup.currency)
-          .toList();
+      final rows = await local.searchAsync(scanTerm(term), offset: offset);
+      // Preserve the full page, including unpriced items shown as disabled
+      // by the existing result dialog. Filtering after OFFSET would skip pages.
+      return rows.map(LiveItem.fromMap).toList();
     }
     final onlineWatch = Stopwatch()..start();
     final response = await session.client.get<Map<String, dynamic>>(
