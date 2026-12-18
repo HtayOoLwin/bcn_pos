@@ -12,7 +12,7 @@ action = frappe.form_dict.get("action")
 request_id = frappe.form_dict.get("request_id")
 if not isinstance(request_id, str) or len(request_id) != 36 or not request_id.replace("-", "").isalnum():
     frappe.throw("Invalid payment request ID")
-if action not in ("complete", "status"):
+if action not in ("quote", "complete", "status"):
     frappe.throw("Invalid payment action")
 
 profile = frappe.get_doc("POS Profile", frappe.form_dict.get("pos_profile"))
@@ -66,8 +66,8 @@ else:
         snapshot = json.loads(opening.custom_bcn_cash_snapshot)
         if snapshot.get("version") == 1:
             frappe.throw("Close legacy clearing shift before using same-currency checkout")
-    posting_date = frappe.form_dict.get("posting_date")
-    posting_time = frappe.form_dict.get("posting_time")
+    posting_date = str(frappe.utils.today()) if action == "quote" else frappe.form_dict.get("posting_date")
+    posting_time = str(frappe.utils.nowtime()).split(".")[0] if action == "quote" else frappe.form_dict.get("posting_time")
     if not isinstance(posting_date, str) or not isinstance(posting_time, str):
         frappe.throw("Original posting date and time required")
     if len(posting_date) != 10 or str(frappe.utils.getdate(posting_date)) != posting_date:
@@ -187,7 +187,7 @@ else:
     expected_snapshot = frappe.form_dict.get("expected_snapshot")
     if isinstance(expected_snapshot, str):
         expected_snapshot = json.loads(expected_snapshot)
-    if not isinstance(expected_snapshot, dict):
+    if action == "complete" and not isinstance(expected_snapshot, dict):
         frappe.throw("Original offline pricing snapshot required")
     snapshot = {
         "subtotal": frappe.utils.flt(invoice.total),
@@ -217,7 +217,18 @@ else:
             "tax_amount": frappe.utils.flt(tax.tax_amount),
             "included_in_print_rate": frappe.utils.cint(tax.included_in_print_rate)
         })
-    if snapshot != expected_snapshot:
+    if action == "quote":
+        cash_modes = []
+        for mode in modes:
+            if mode_details[mode]["enabled"] and mode_details[mode]["type"] == "Cash":
+                cash_modes.append(mode)
+        if not cash_modes:
+            frappe.throw("No same-currency cash payment method available for offline checkout")
+        frappe.response["message"] = {"status": "Ready", "request_id": request_id,
+            "currency": currency, "payable": total, "usd_to_khr": rate,
+            "posting_date": posting_date, "posting_time": posting_time,
+            "snapshot": snapshot, "modes": cash_modes, "mode_details": mode_details}
+    elif snapshot != expected_snapshot:
         frappe.throw("Offline sale pricing or tax snapshot changed. Administrator review required.")
     if action == "complete":
         if frappe.utils.flt(frappe.form_dict.get("expected_total")) != total or frappe.form_dict.get("expected_currency") != currency or frappe.utils.flt(frappe.form_dict.get("expected_rate")) != rate:
@@ -233,6 +244,8 @@ else:
             frappe.throw(info["reason"] if info else "Payment method not configured in POS Profile")
         account_name = info["account"]
         payment_type = info["type"]
+        if account_name != frappe.form_dict.get("expected_account"):
+            frappe.throw("Offline payment account changed. Administrator review required.")
         if payment_type != "Cash":
             frappe.throw("Offline sync supports cash only")
         received = tenders[mode]
@@ -242,8 +255,8 @@ else:
         if payment_type != "Cash" and excess:
             frappe.throw("Non-cash payments must equal the invoice total")
         change_currency = frappe.form_dict.get("change_currency") or currency
-        if change_currency not in ("USD", "KHR"):
-            frappe.throw("Invalid change currency")
+        if change_currency != currency:
+            frappe.throw("Offline checkout requires change in the invoice currency")
         change = excess
         if currency != change_currency:
             change = excess * rate if change_currency == "KHR" else excess / rate

@@ -11,9 +11,10 @@ class LivePaymentDialog extends StatefulWidget {
     super.key, required this.customer, required this.currency,
     this.customerCurrency,
     required this.total, required this.modes, required this.exchange,
-    required this.modeDetails, this.previousTender,
+    required this.modeDetails, this.previousTender, this.offline = false,
   });
 
+  final bool offline;
   final String customer, currency;
   final String? customerCurrency;
   String get displayCurrency => customerCurrency ?? currency;
@@ -196,8 +197,8 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
             height: 40,
             padding: const EdgeInsets.only(left: 12, right: 2),
             child: Row(children: [
-              const Expanded(child: Text('Payment (F8)',
-                style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold))),
+              Expanded(child: Text(widget.offline ? 'Offline Cash (F8)' : 'Payment (F8)',
+                style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold))),
               IconButton(tooltip: 'Close', onPressed: () => Navigator.pop(context),
                 icon: const Icon(Icons.close, color: Colors.white, size: 20)),
             ]),
@@ -205,6 +206,9 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
           Flexible(child: SingleChildScrollView(
             padding: const EdgeInsets.all(12),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+              if (widget.offline) const Padding(padding: EdgeInsets.only(bottom: 8),
+                child: Text('Save cash locally · ERPNext invoice will be created after sync.',
+                  style: TextStyle(color: muted, fontSize: 12))),
               Row(children: [
                 Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text(widget.customer, maxLines: 1, overflow: TextOverflow.ellipsis,
@@ -338,7 +342,8 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
               const SizedBox(height: 8),
               SizedBox(height: 38, child: FilledButton(
                 onPressed: canComplete ? complete : null,
-                child: const Text('Complete & Print', style: TextStyle(fontWeight: FontWeight.w600)),
+                child: Text(widget.offline ? 'Save Offline Cash' : 'Complete & Print',
+                  style: const TextStyle(fontWeight: FontWeight.w600)),
               )),
             ]),
           )),

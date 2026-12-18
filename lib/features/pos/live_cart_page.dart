@@ -20,6 +20,7 @@ import 'pos_dialogs.dart';
 import 'shift_dialog.dart';
 import 'live_payment_dialog.dart';
 import 'live_payment_service.dart';
+import 'offline_checkout_service.dart';
 import 'live_payment_status_dialog.dart';
 import 'live_hold_service.dart';
 import 'live_hold_dialog.dart';
@@ -91,12 +92,22 @@ class _LiveCartPageState extends State<LiveCartPage> {
     if (previous != status) {
       setState(() => _connectionStatus = status);
     }
+    if (status != 'Online') _offlineAutoAttempted = false;
     if (status == 'Offline' && previous != 'Offline') {
       unawaited(_loadExchange());
+      if (!_busy && _cart.isNotEmpty) _schedulePreview(immediate: true);
+    }
+    if (status == 'Offline' && !_busy && _offlineQuote == null && _preview != null) {
+      _schedulePreview(immediate: true);
     }
     // Recover totals automatically after a verified server reconnection.
     // Never replace a quote while the cashier is completing a payment.
     if (status == 'Online' && !_busy && !_hasPendingPayment) {
+      if (_offlineQueueReady && _offlineRows.isNotEmpty && !_offlineAutoAttempted &&
+          !_paymentChecking && !_offlineSyncing && !_offlineSaveUncertain) {
+        _offlineAutoAttempted = true;
+        unawaited(_syncOfflineSales());
+      }
       if (previous != 'Online' || !_customerService.cacheReady) {
         unawaited(_syncCustomers());
       }
@@ -115,7 +126,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
     final color = online ? green : _connectionStatus == 'Checking'
         ? muted : const Color(0xffb45309);
     return Tooltip(
-      message: 'Check ERPNext connection. Offline payment is not enabled yet.',
+      message: 'Check ERPNext connection. Offline cash requires a verified cart quote.',
       child: TextButton.icon(
         onPressed: _checkConnection,
         icon: Icon(online ? Icons.wifi : Icons.wifi_off, color: color, size: 16),
@@ -336,6 +347,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
     _loadDefaultCustomer();
     _loadExchange();
     _refreshPendingPayment();
+    unawaited(_refreshOfflineQueue());
     _loadHeldSales();
     _query.addListener(_updateSuggestions);
     _syncCatalog();
@@ -491,11 +503,13 @@ class _LiveCartPageState extends State<LiveCartPage> {
     if (preview != null) return tax ? preview.tax : preview.discount;
     final customer = _pricingCustomer(currency);
     if (customer == null) return null;
+    if (_serverOffline) return null;
     final last = _lastAdjustments[(_customerKey(customer), currency)];
     return last == null ? null : (tax ? last.tax : last.discount);
   }
 
   Decimal? _totalFor(String currency) {
+    if (_serverOffline && _offlineQuote == null) return null;
     final preview = currency == _primaryCurrency ? _preview : _secondaryPreview;
     if (preview != null) return preview.total;
     final subtotal = _subtotalFor(currency);
@@ -587,11 +601,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
     });
     if (_cart.isEmpty) return;
     if (_serverOffline) {
-      setState(() {
-        _previewLoading = false;
-        _comparisonLoading = false;
-        _previewError = 'Offline · totals will refresh when ERPNext reconnects';
-      });
+      _applyOfflinePreview();
       return;
     }
     if (immediate) {
@@ -605,6 +615,8 @@ class _LiveCartPageState extends State<LiveCartPage> {
 
   Future<void> _loadPreview(int revision) async {
     if (!mounted || revision != _previewRevision) return;
+    if (_serverOffline) { _applyOfflinePreview(); return; }
+    if (_connectionStatus == 'Online') unawaited(_prepareOfflineQuote(revision));
     final customerCode = _customer.code.trim();
     if (customerCode.isEmpty) {
       setState(() {
@@ -829,9 +841,9 @@ class _LiveCartPageState extends State<LiveCartPage> {
   List<HeldSale> _held = [];
   bool _holdsReady = false;
   String? _recalledId;
-  bool get _canHold => !_busy && _holdsReady && !_paymentChecking &&
+  bool get _canHold => !_serverOffline && !_busy && _holdsReady && !_paymentChecking &&
       !_hasPendingPayment && _cart.isNotEmpty && !_previewLoading && _preview != null && _displayTotal != null;
-  bool get _canRecall => !_busy && _holdsReady && !_paymentChecking &&
+  bool get _canRecall => !_serverOffline && !_busy && _holdsReady && !_paymentChecking &&
       !_hasPendingPayment && _cart.isEmpty && _held.isNotEmpty;
 
   Future<void> _loadHeldSales() async {
@@ -919,7 +931,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
   }
 
   Future<void> _recallSale() async {
-    if (_busy || !_holdsReady || _paymentLocked()) return;
+    if (!_canRecall || _paymentLocked()) return;
     if (_cart.isNotEmpty) {
       _showSearchError('Hold or complete the current sale before recalling another.');
       return;
@@ -1026,11 +1038,186 @@ class _LiveCartPageState extends State<LiveCartPage> {
     return false;
   }
 
-  bool get _canPay => !_busy && !_paymentChecking && !_serverOffline &&
-      (_hasPendingPayment || (_holdsReady && _cart.isNotEmpty &&
-        !_previewLoading && _previewError == null && _preview != null &&
+  late final _offlineCheckout = OfflineCheckoutService(widget.session, widget.setup);
+  List<Map<String, dynamic>> _offlineRows = [];
+  bool _offlineQueueReady = false;
+  bool _offlineSyncing = false;
+  bool _offlineAutoAttempted = false;
+  bool _offlineSaveUncertain = false;
+
+  String get _offlineItems => jsonEncode(_cart.map((row) => {
+    'item_code': row.item.code, 'uom': row.item.uom, 'qty': row.qty,
+  }).toList());
+  OfflineQuote? get _offlineQuote => _cart.isEmpty ? null :
+      _offlineCheckout.cached(_offlineCheckout.key(_customer.code, _primaryCurrency, _offlineItems));
+
+  Future<void> _prepareOfflineQuote(int revision) async {
+    if (_cart.isEmpty || _customer.code.trim().isEmpty || _recalledId != null) return;
+    final customer = _customer.code;
+    final currency = _primaryCurrency;
+    final items = _offlineItems;
+    try {
+      await _offlineCheckout.prepare(customer, currency, items);
+      if (!mounted || revision != _previewRevision) return;
+      if (_serverOffline) {
+        _applyOfflinePreview();
+      } else {
+        setState(() {});
+      }
+    } catch (error) {
+      // The optional offline API must never block normal online checkout.
+      debugPrint('Offline quote preparation: ${LivePaymentService.describe(error)}');
+    }
+  }
+
+  void _applyOfflinePreview() {
+    if (!mounted) return;
+    final quote = _offlineQuote;
+    setState(() {
+      _previewLoading = false;
+      _comparisonLoading = false;
+      _preview = null;
+      _secondaryPreview = null;
+      _previewError = 'Offline · this exact cart needs an online quote first';
+      if (quote != null) {
+        final data = quote.snapshot;
+        final subtotal = Decimal.parse(data['subtotal'].toString());
+        final discount = Decimal.parse(data['discount'].toString());
+        final grand = Decimal.parse(data['grand_total'].toString());
+        _preview = (subtotal: subtotal, discount: discount,
+          tax: grand - subtotal + discount, total: quote.total);
+        for (final raw in data['items'] as List) {
+          final row = raw as Map;
+          _rates[(_customerKey(_customer.code), quote.currency,
+            row['item_code'].toString(), row['uom'].toString())] =
+              Decimal.parse(row['rate'].toString());
+        }
+        _previewError = null;
+      }
+    });
+  }
+
+  Future<void> _refreshOfflineQueue() async {
+    try {
+      final rows = await _offlineCheckout.store.pending();
+      if (mounted) setState(() {
+        _offlineRows = rows;
+        _offlineQueueReady = true;
+      });
+    } catch (error) {
+      if (mounted) setState(() => _offlineQueueReady = false);
+      debugPrint('Offline sale storage: $error');
+    }
+  }
+
+  Future<void> _syncOfflineSales() async {
+    if (_offlineSyncing || _busy || _connectionStatus != 'Online' ||
+        _hasPendingPayment || _paymentChecking || _offlineSaveUncertain) return;
+    setState(() => _offlineSyncing = true);
+    try {
+      await _offlineCheckout.sync(shouldContinue: () =>
+        mounted && _connectionStatus == 'Online');
+    } catch (error) {
+      if (mounted) _showSearchError('Offline sync stopped: ${LivePaymentService.describe(error)}');
+    } finally {
+      await _refreshOfflineQueue();
+      if (mounted) setState(() => _offlineSyncing = false);
+    }
+  }
+
+  Future<void> _showOfflineSales() async {
+    await _refreshOfflineQueue();
+    if (!mounted) return;
+    await showDialog<void>(context: context, builder: (context) => AlertDialog(
+      title: const Text('Offline sales waiting'),
+      content: SizedBox(width: 600, child: _offlineRows.isEmpty
+        ? Text(_offlineQueueReady ? 'No pending offline sales.' : 'Unable to verify local sales.')
+        : ListView(shrinkWrap: true, children: [
+            for (final row in _offlineRows) ListTile(
+              title: Text('${row['request_id']}'),
+              subtitle: Text('${row['status']} · ${row['created_at']}\n${row['last_error'] ?? ''}'),
+            ),
+          ])),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close')),
+        FilledButton(onPressed: _connectionStatus != 'Online' || _offlineSyncing ||
+            _busy || _hasPendingPayment || _paymentChecking || _offlineSaveUncertain
+          ? null : () { Navigator.pop(context); unawaited(_syncOfflineSales()); },
+          child: const Text('Sync Now')),
+      ],
+    ));
+  }
+
+  bool get _canPay => !_busy && !_paymentChecking && !_offlineSyncing &&
+      !_offlineSaveUncertain &&
+      (_connectionStatus == 'Online' && _hasPendingPayment ||
+       _offlineQueueReady && !_hasPendingPayment && _holdsReady && _cart.isNotEmpty &&
         _customer.code.trim().isNotEmpty && widget.setup.openingEntry != null &&
-        widget.setup.payments.isNotEmpty));
+        widget.setup.payments.isNotEmpty &&
+        (_serverOffline
+          ? _recalledId == null && _offlineQuote != null && !_previewLoading
+          : _connectionStatus == 'Online' && _offlineRows.isEmpty &&
+              !_previewLoading && _previewError == null && _preview != null));
+
+  Future<void> _openOfflinePayment() async {
+    final quote = _offlineQuote;
+    if (quote == null || !_canPay || !_serverOffline) return;
+    final customer = _customer.code;
+    final items = _offlineItems;
+    setState(() => _busy = true);
+    try {
+      final tender = await showDialog<Map<String, dynamic>>(
+        context: context, barrierDismissible: false,
+        builder: (_) => LivePaymentDialog(
+          customer: customer, currency: quote.currency, customerCurrency: quote.currency,
+          total: quote.total, modes: quote.modes, modeDetails: quote.modeDetails,
+          exchange: LiveExchange(quote.rate), offline: true,
+        ),
+      );
+      if (!mounted || tender == null) return;
+      if (_connectionStatus != 'Offline' && _connectionStatus != 'Online') {
+        throw const FormatException('Session unavailable. Do not accept cash.');
+      }
+      final id = const Uuid().v4();
+      final payload = _offlineCheckout.payload(id: id, quote: quote,
+        customer: customer, items: items, tender: tender);
+      try {
+        await _offlineCheckout.store.enqueue(payload);
+      } catch (_) {
+        // A disk error after commit can leave an accepted local sale.
+        // Do not offer a new payment until this request is verified.
+        try {
+          final rows = await _offlineCheckout.store.pending();
+          if (!rows.any((row) => row['request_id'] == id)) rethrow;
+        } catch (_) {
+          if (mounted) setState(() => _offlineSaveUncertain = true);
+          throw const FormatException('Local payment save uncertain. Do not collect cash again; contact administrator.');
+        }
+      }
+      if (!mounted) return;
+      setState(() {
+        _cart.clear(); _selected = -1; _page = 0;
+        _query.clear(); _clearSuggestions(); _lastReceipt = null;
+        _offlineAutoAttempted = false;
+      });
+      _schedulePreview();
+      await _refreshOfflineQueue();
+      if (!mounted) return;
+      await showDialog<void>(context: context, barrierDismissible: false, builder: (context) =>
+        AlertDialog(title: const Text('Offline payment saved'),
+          content: Text('Cash received · ${_money(quote.total, quote.currency)}\n'
+              'Pending ERPNext sync\nRequest: $id\nNo ERPNext invoice or receipt printed yet.'),
+          actions: [FilledButton(onPressed: () => Navigator.pop(context),
+            child: const Text('OK'))]));
+    } catch (error) {
+      if (mounted) _showSearchError(LivePaymentService.describe(error));
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+        _restoreScanFocus();
+      }
+    }
+  }
 
   Future<void> _finishPayment(Map<String, dynamic> receipt, {required bool clearCart, required Map<String, dynamic> payload}) async {
     if (!mounted) return;
@@ -1172,6 +1359,10 @@ class _LiveCartPageState extends State<LiveCartPage> {
 
   Future<void> _openPayment() async {
     if (!_canPay) return;
+    if (_serverOffline) {
+      await _openOfflinePayment();
+      return;
+    }
     setState(() => _busy = true);
     Map<String, dynamic>? previousTender;
     try {
@@ -1293,7 +1484,13 @@ class _LiveCartPageState extends State<LiveCartPage> {
   }
 
   Future<void> _closeShift() async {
-    if (_busy || widget.setup.openingEntry == null || _paymentLocked()) return;
+    if (_busy || _offlineSyncing || widget.setup.openingEntry == null || _paymentLocked()) return;
+    await _refreshOfflineQueue();
+    if (!mounted || _busy || _offlineSyncing) return;
+    if (_connectionStatus != 'Online' || !_offlineQueueReady || _offlineRows.isNotEmpty || _offlineSaveUncertain) {
+      _showSearchError('Reconnect and sync all offline sales before closing the shift.');
+      return;
+    }
     if (_cart.isNotEmpty) {
       _showSearchError('Hold or complete the unsaved cart before closing the shift.');
       return;
@@ -1317,7 +1514,13 @@ class _LiveCartPageState extends State<LiveCartPage> {
   }
 
   Future<void> _exit() async {
-    if (_busy || _paymentLocked()) return;
+    if (_busy || _offlineSyncing || _paymentLocked()) return;
+    await _refreshOfflineQueue();
+    if (!mounted || _busy || _offlineSyncing) return;
+    if (!_offlineQueueReady || _offlineRows.isNotEmpty || _offlineSaveUncertain) {
+      _showSearchError('Sync all offline sales before signing out.');
+      return;
+    }
     if (_cart.isNotEmpty) {
       final discard = await showDialog<bool>(
         context: context,
@@ -1503,7 +1706,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
               SizedBox(
                 height: compact ? 44 : 60,
                 child: FilledButton(onPressed: _canPay ? _openPayment : null,
-                  child: const FittedBox(fit: BoxFit.scaleDown, child: Text('PAYMENT (F8)', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)))),
+                  child: FittedBox(fit: BoxFit.scaleDown, child: Text(_serverOffline ? 'OFFLINE CASH (F8)' : 'PAYMENT (F8)', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)))),
               ),
               const SizedBox(height: 6),
               Row(children: [
@@ -1569,6 +1772,9 @@ class _LiveCartPageState extends State<LiveCartPage> {
                     ? (_catalog.local.ready ? 'Offline · Local catalog ready' : 'Offline · Local catalog unavailable or expired')
                     : _syncLabel, style: const TextStyle(color: muted, fontSize: 12))),
                 _connectionIndicator(),
+                if (_offlineQuote != null && !_serverOffline) const Text('Offline quote ready', style: TextStyle(color: green, fontSize: 12)),
+                TextButton(onPressed: _busy || _offlineSyncing ? null : _showOfflineSales,
+                  child: Text(_offlineSyncing ? 'Syncing sales…' : !_offlineQueueReady ? 'Sales storage unavailable' : 'Pending sales (${_offlineRows.length})')),
                 TextButton(onPressed: _customerSyncing || _serverOffline ? null : () => _syncCustomers(force: true),
                   child: Text(_customerSyncing ? 'Syncing customers…' : _customerService.cacheReady ? 'Customers ready' : 'Sync customers')),
                 TextButton(onPressed: _syncing || _serverOffline ? null : () => _syncCatalog(force: true), child: const Text('Sync items')),
