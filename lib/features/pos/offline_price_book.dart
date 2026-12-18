@@ -626,6 +626,72 @@ class OfflinePriceBookService {
     return value?.validAt(DateTime.now()) == true ? value : null;
   }
 
+  /// Refresh isolated promotion metadata without downloading ordinary prices
+  /// again. Keep the original book age; never extend its validity.
+  Future<void> refreshPromotions(String customer, String currency,
+      {required bool Function() continueSync}) async {
+    final scope = (customer, currency);
+    final current = await restore(customer, currency);
+    if (current == null) {
+      throw const FormatException('Complete the customer price book first.');
+    }
+    if (!continueSync() || _refreshing.contains(scope)) return;
+    _refreshing.add(scope);
+    try {
+      final id = const Uuid().v4();
+      final response = await session.client.post<Map<String, dynamic>>(
+        'api/method/bcn_pos_offline_price_book',
+        data: {'request_id': id, 'pos_profile': setup.profile,
+          'opening_entry': setup.openingEntry, 'customer': customer,
+          'promotion_only': 1, 'include_promotion_quotes': 1,
+          'price_sync_mode': current.policy['price_sync_mode'] ?? 'verified_v1'},
+        options: Options(contentType: Headers.jsonContentType,
+          receiveTimeout: const Duration(seconds: 90)),
+      );
+      if (!continueSync()) return;
+      final data = response.data?['message'];
+      if (data is! Map || data['promotion_only'] != true ||
+          data['promotion_quotes'] is! Map || data['promotion_diagnostics'] is! Map) {
+        throw const FormatException('Update ERPNext bcn_pos_offline_price_book first.');
+      }
+      if (data['request_id'] != id || data['status'] != 'Ready' ||
+          data['customer'] != customer || data['currency'] != currency ||
+          data['opening_entry'] != setup.openingEntry || data['pos_profile'] != setup.profile ||
+          data['price_list'] != current.priceList ||
+          data['posting_date'] != current.serverTime.toIso8601String().substring(0, 10) ||
+          data['price_sync_mode'] != (current.policy['price_sync_mode'] ?? 'verified_v1') ||
+          OfflinePriceBook.number(data['usd_to_khr']) !=
+              OfflinePriceBook.number(current.policy['usd_to_khr']) ||
+          !OfflinePriceBook.sameSnapshot(data['excluded_promotion_items'],
+              current.policy['excluded_promotion_items'])) {
+        // A confirmed scope change invalidates the old local price book.
+        _books.remove(scope);
+        _diskLoaded.remove(scope);
+        final disk = await _disk;
+        await disk.remove(_scope(customer, currency));
+        throw const FormatException('Price/rule scope changed; run Full price refresh.');
+      }
+      final candidate = OfflinePriceBook(customer: customer, currency: currency,
+        policy: {...current.policy, 'promotion_quotes': data['promotion_quotes'],
+          'promotion_diagnostics': data['promotion_diagnostics']},
+        prices: current.prices, receivedAt: current.receivedAt,
+        serverTime: current.serverTime, priceList: current.priceList);
+      OfflinePriceBook.validatePolicy(candidate.policy, currency);
+      if (!identical(book(customer, currency), current) || !candidate.validAt(DateTime.now())) {
+        throw const FormatException('Price book expired or was replaced; refresh all prices.');
+      }
+      final disk = await _disk;
+      if (!continueSync() || !identical(book(customer, currency), current)) return;
+      await disk.write(_scope(customer, currency), candidate);
+      if (identical(book(customer, currency), current)) {
+        _remember(candidate);
+        _diskLoaded.remove(scope);
+      }
+    } finally {
+      _refreshing.remove(scope);
+    }
+  }
+
   Future<int> sync(String customer, String currency, {required bool Function() continueSync,
       void Function(int count)? onProgress,
       void Function(OfflineSyncProgress progress)? onScanProgress,
