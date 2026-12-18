@@ -33,11 +33,13 @@ import 'package:uuid/uuid.dart';
 /// Extract paid cart rates without treating ERPNext's appended same-item
 /// free promotion rows as conflicting prices. The cart itself remains
 /// unchanged so checkout can regenerate promotions exactly once.
-Map<(String, String), Decimal> verifiedPreviewRates(List requested, List rows) {
+({Map<(String, String), Decimal> rates, Map<(String, String), Decimal> freeQuantities})
+verifiedPreviewPricing(List requested, List rows) {
   if (requested.isEmpty || rows.length < requested.length) {
     throw const FormatException('Missing invoice item pricing.');
   }
   final rates = <(String, String), Decimal>{};
+  final freeQuantities = <(String, String), Decimal>{};
   for (var i = 0; i < requested.length; i++) {
     final original = requested[i];
     final row = rows[i];
@@ -64,9 +66,15 @@ Map<(String, String), Decimal> verifiedPreviewRates(List requested, List rows) {
           Decimal.parse(row['net_amount'].toString()) != Decimal.zero)) {
       throw const FormatException('Unsupported additional promotion row.');
     }
+    final key = (row['item_code'] as String, row['uom'] as String);
+    freeQuantities[key] = (freeQuantities[key] ?? Decimal.zero) +
+        Decimal.parse(row['qty'].toString());
   }
-  return rates;
+  return (rates: rates, freeQuantities: freeQuantities);
 }
+
+Map<(String, String), Decimal> verifiedPreviewRates(List requested, List rows) =>
+    verifiedPreviewPricing(requested, rows).rates;
 
 class LiveCartPage extends StatefulWidget {
   const LiveCartPage({super.key, required this.session, required this.setup});
@@ -611,6 +619,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
   ({Decimal subtotal, Decimal discount, Decimal tax, Decimal total})? _preview;
   String? _previewError;
   bool _previewLoading = false;
+  Map<(String, String), Decimal> _onlineFreeQuantities = {};
   bool _comparisonLoading = false;
   String? _comparisonError;
   ({Decimal subtotal, Decimal discount, Decimal tax, Decimal total})? _secondaryPreview;
@@ -711,6 +720,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
     if (!mounted) return;
     setState(() {
       _preview = null;
+      _onlineFreeQuantities = {};
       _secondaryPreview = null;
       _comparisonError = null;
       _comparisonLoading = _cart.isNotEmpty && _comparisonCustomer != null;
@@ -777,7 +787,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
       if (data['invoice_currency'] != _primaryCurrency || totals is! Map || lines is! List) {
         throw const FormatException('Invoice currency or pricing response mismatch.');
       }
-      final actualLines = verifiedPreviewRates(jsonDecode(items) as List, lines);
+      final pricing = verifiedPreviewPricing(jsonDecode(items) as List, lines);
       Decimal amount(String key) => Decimal.parse(totals[key].toString());
       final subtotal = amount('subtotal');
       final discount = amount('discount');
@@ -785,7 +795,8 @@ class _LiveCartPageState extends State<LiveCartPage> {
       final total = amount('grand_total');
       setState(() {
         _preview = (subtotal: subtotal, discount: discount, tax: tax, total: total);
-        for (final entry in actualLines.entries) {
+        _onlineFreeQuantities = pricing.freeQuantities;
+        for (final entry in pricing.rates.entries) {
           _rates[(_customerKey(customerCode), _primaryCurrency, entry.key.$1, entry.key.$2)] = entry.value;
         }
         _lastAdjustments[(_customerKey(customerCode), _primaryCurrency)] =
@@ -796,6 +807,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
       if (!mounted || revision != _previewRevision) return;
       setState(() {
         _preview = null;
+        _onlineFreeQuantities = {};
         _previewLoading = false;
         _previewError = error is FormatException
             ? 'Totals unavailable · ${error.message}'
@@ -2192,7 +2204,48 @@ class _LiveCartPageState extends State<LiveCartPage> {
   Widget _heading(String label, int flex, {Alignment align = Alignment.centerLeft}) =>
       _cell(Text(label, textAlign: align == Alignment.centerRight ? TextAlign.right : align == Alignment.center ? TextAlign.center : TextAlign.left, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)), flex, align: align);
 
+  // Promotion lines are display-only. Never add them to _cart, since the
+  // ERPNext preview and payment endpoints regenerate them from paid quantities.
+  Map<(String, String), Decimal> get _visibleFreeQuantities {
+    if (_cart.isEmpty || _previewLoading) return {};
+    if (_serverOffline) {
+      final rows = _offlineQuote?.snapshot['items'];
+      if (rows is! List) return {};
+      try {
+        return verifiedPreviewPricing(jsonDecode(_offlineItems) as List, rows).freeQuantities;
+      } on FormatException {
+        return {};
+      }
+    }
+    if (_connectionStatus != 'Online' || _preview == null) return {};
+    return _onlineFreeQuantities;
+  }
+
+  Widget _freeCartRow(LiveItem item, Decimal qty) => Container(
+    color: const Color(0xffecfdf5),
+    padding: const EdgeInsets.symmetric(vertical: 8),
+    child: Row(children: [
+      _cell(const Icon(Icons.card_giftcard, size: 16, color: green), 4),
+      _cell(Column(mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('${item.name} · FOC', style: const TextStyle(color: green, fontWeight: FontWeight.w600)),
+          Text('${item.code} · Free item ($_primaryCurrency)',
+            style: const TextStyle(color: muted, fontSize: 11)),
+        ]), 30),
+      _cell(Text(item.uom), 10),
+      _cell(Text(qty.toString(), style: const TextStyle(color: green, fontWeight: FontWeight.bold)), 20,
+        align: Alignment.center),
+      _cell(Text(_money(Decimal.zero, _primaryCurrency), style: const TextStyle(color: green)), 15,
+        align: Alignment.centerRight),
+      _cell(Text(_money(Decimal.zero, _primaryCurrency), style: const TextStyle(color: green, fontWeight: FontWeight.bold)), 16,
+        align: Alignment.centerRight),
+      _cell(const SizedBox.shrink(), 5),
+    ]),
+  );
+
   Widget _cartTable() {
+    final freeQuantities = _visibleFreeQuantities;
+    final freeTotal = freeQuantities.values.fold<Decimal>(Decimal.zero, (sum, qty) => sum + qty);
     final start = _page * _pageSize;
     final visible = _cart.skip(start).take(_pageSize).toList();
     return Panel(child: Column(children: [
@@ -2210,37 +2263,44 @@ class _LiveCartPageState extends State<LiveCartPage> {
         : ListView.builder(itemCount: visible.length, itemBuilder: (context, index) {
             final row = visible[index];
             final i = start + index;
-            return InkWell(
-              onTap: _busy ? null : () => setState(() => _selected = i),
-              child: Container(
-                color: _selected == i ? blueSelected
-                    : index.isOdd ? const Color(0xfff7f8f9) : Colors.white,
-                padding: const EdgeInsets.symmetric(vertical: 10),
-                child: Row(children: [
-                  _cell(Text('${i + 1}'), 4),
-                  _cell(Column(mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Text(row.item.name),
-                      Text(row.item.code, style: const TextStyle(color: muted, fontSize: 11)),
-                    ]), 30),
-                  _cell(Text(row.item.uom), 10),
-                  _cell(FittedBox(fit: BoxFit.scaleDown, child: Row(mainAxisSize: MainAxisSize.min, children: [
-                    IconButton(onPressed: _busy ? null : () => _quantity(i, row.qty - 1), icon: const Icon(Icons.remove, size: 18)),
-                    Text('${row.qty}', style: const TextStyle(fontWeight: FontWeight.bold)),
-                    IconButton(onPressed: _busy ? null : () => _quantity(i, row.qty + 1), icon: const Icon(Icons.add, size: 18)),
-                  ])), 20, align: Alignment.center),
-                  _cell(_dualAmount(null, listed: _linePrices(row.item, 1)), 15, align: Alignment.centerRight),
-                  _cell(_dualAmount(null, bold: true, listed: _linePrices(row.item, row.qty)), 16, align: Alignment.centerRight),
-                  _cell(FittedBox(child: IconButton(onPressed: _busy ? null : () => _quantity(i, 0), icon: const Icon(Icons.close, color: red))), 5),
-                ]),
+            final freeQty = freeQuantities[(row.item.code, row.item.uom)];
+            return Column(children: [
+              InkWell(
+                onTap: _busy ? null : () => setState(() => _selected = i),
+                child: Container(
+                  color: _selected == i ? blueSelected
+                      : index.isOdd ? const Color(0xfff7f8f9) : Colors.white,
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  child: Row(children: [
+                    _cell(Text('${i + 1}'), 4),
+                    _cell(Column(mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text(row.item.name),
+                        Text(row.item.code, style: const TextStyle(color: muted, fontSize: 11)),
+                      ]), 30),
+                    _cell(Text(row.item.uom), 10),
+                    _cell(FittedBox(fit: BoxFit.scaleDown, child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      IconButton(onPressed: _busy ? null : () => _quantity(i, row.qty - 1), icon: const Icon(Icons.remove, size: 18)),
+                      Text('${row.qty}', style: const TextStyle(fontWeight: FontWeight.bold)),
+                      IconButton(onPressed: _busy ? null : () => _quantity(i, row.qty + 1), icon: const Icon(Icons.add, size: 18)),
+                    ])), 20, align: Alignment.center),
+                    _cell(_dualAmount(null, listed: _linePrices(row.item, 1)), 15, align: Alignment.centerRight),
+                    _cell(_dualAmount(null, bold: true, listed: _linePrices(row.item, row.qty)), 16, align: Alignment.centerRight),
+                    _cell(FittedBox(child: IconButton(onPressed: _busy ? null : () => _quantity(i, 0), icon: const Icon(Icons.close, color: red))), 5),
+                  ]),
+                ),
               ),
-            );
+              if (freeQty != null && freeQty > Decimal.zero)
+                _freeCartRow(row.item, freeQty),
+            ]);
           })),
       const Divider(height: 1),
       Padding(padding: const EdgeInsets.symmetric(horizontal: 10), child: Row(children: [
         Text('Total Lines: ${_cart.length}'),
         const SizedBox(width: 12),
-        Text('Total Qty: $_qty'),
+        Text(freeTotal > Decimal.zero
+            ? 'Paid Qty: $_qty + $freeTotal FOC'
+            : 'Total Qty: $_qty'),
         const Spacer(),
         const Text('10 / page', style: TextStyle(color: muted, fontSize: 12)),
         IconButton(onPressed: _busy || _page == 0 ? null : () => setState(() => _page--), icon: const Icon(Icons.chevron_left)),
@@ -2259,15 +2319,6 @@ class _LiveCartPageState extends State<LiveCartPage> {
         style: TextStyle(color: error ? red : muted, fontSize: 11)),
     ),
   );
-
-  String get _offlineFreeItemLabel {
-    if (!_serverOffline) return '';
-    final items = _offlineQuote?.snapshot['items'];
-    if (items is! List || items.length <= _cart.length) return '';
-    return items.skip(_cart.length).whereType<Map>()
-        .map((row) => 'FREE: ${row['item_code']} × ${row['qty']} ${row['uom']}')
-        .join(' · ');
-  }
 
   Widget _summary() => Panel(
     child: LayoutBuilder(
@@ -2332,7 +2383,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
                           _summaryStatus(
                             _previewError ?? _comparisonError ??
                                 (_previewLoading || _comparisonLoading
-                                    ? 'Updating totals…' : _offlineFreeItemLabel),
+                                    ? 'Updating totals…' : ''),
                             error: _previewError != null,
                           ),
                           _summaryStatus(
