@@ -14,6 +14,28 @@ OfflinePriceBook example(DateTime now, {String currency = 'USD'}) => OfflinePric
 );
 
 void main() {
+  test('bulk rejection removes usable and staged data and persists across reopening', () async {
+    final dir = await Directory.systemTemp.createTemp('pos-price-reject-');
+    try {
+      final path = '${dir.path}/books.sqlite';
+      final store = OfflinePriceBookDiskStore(path);
+      await store.write('USD', example(DateTime.now()));
+      await store.rejectBulk('USD');
+      final reopened = OfflinePriceBookDiskStore(path);
+      expect(await reopened.bulkRejected('USD'), isTrue);
+      expect(await reopened.read('USD'), isNull);
+      expect(await reopened.bulkRejected('KHR'), isFalse);
+    } finally {
+      await dir.delete(recursive: true);
+    }
+  });
+  test('full snapshot comparison rejects matching total with a different item rate', () {
+    expect(OfflinePriceBook.sameSnapshot({'payable': 10, 'items': [{'rate': 5}]},
+      {'items': [{'rate': 5.0}], 'payable': 10.0}), isTrue);
+    expect(OfflinePriceBook.sameSnapshot({'payable': 10, 'items': [{'rate': 5}]},
+      {'payable': 10, 'items': [{'rate': 4}]}), isFalse);
+  });
+
   test('each page and cursor survive reopening; staging is not a ready book', () async {
     final dir = await Directory.systemTemp.createTemp('pos-price-resume-');
     try {

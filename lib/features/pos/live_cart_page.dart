@@ -1290,6 +1290,19 @@ class _LiveCartPageState extends State<LiveCartPage> {
             onScanProgress: (progress) {
               if (mounted) setState(() => _pricingProgress[next] = progress);
             });
+          if (mounted && count > 0 && _cart.isNotEmpty &&
+              next == (_customer.code, _primaryCurrency)) {
+            final items = _offlineItems;
+            final key = _offlineCheckout.key(next.$1, next.$2, items);
+            final exact = _offlineCheckout.cached(key);
+            if (exact != null && await _offlinePrices.rejectIfDifferent(
+                next.$1, next.$2, key, items, exact)) {
+              if (mounted) {
+                _pricingWanted.add(next);
+                _pricingErrors[next] = 'Bulk price differs from ERPNext; switching to verified sync.';
+              }
+            }
+          }
           if (mounted) {
             setState(() {
               if (count == 0) {
@@ -1344,7 +1357,11 @@ class _LiveCartPageState extends State<LiveCartPage> {
     final items = _offlineItems;
     final key = _offlineCheckout.key(customer, currency, items);
     try {
-      await _offlineCheckout.prepare(customer, currency, items);
+      final exact = await _offlineCheckout.prepare(customer, currency, items);
+      if (await _offlinePrices.rejectIfDifferent(customer, currency, key, items, exact)) {
+        _pricingErrors[(customer, currency)] = 'Bulk price differs from ERPNext; switching to verified sync.';
+        if (mounted && _connectionStatus == 'Online') _queueOfflinePricing();
+      }
       _quoteErrors.remove(key);
       if (!mounted || revision != _previewRevision) return;
       if (_serverOffline) {
@@ -1454,6 +1471,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
         if (waiting && !active) queued ? 'Waiting for price sync' : 'Waiting for online connection',
         if (cached != null) ...[
           'Price List: ${cached.priceList.isEmpty ? 'Not reported' : cached.priceList}',
+          'Pricing mode: ${cached.policy['price_sync_mode'] ?? 'verified_v1'}',
           '$count eligible item/UOM prices · synced: ${date(cached.receivedAt)}',
           if (cached.policy['excluded_promotion_items'] is List &&
               (cached.policy['excluded_promotion_items'] as List).isNotEmpty)
@@ -1479,6 +1497,21 @@ class _LiveCartPageState extends State<LiveCartPage> {
         ? 'Verified · ${exact.currency} ${exact.total}'
         : _quoteErrors[exactKey] ?? 'Not prepared or expired (30 minutes / server date).',
       exact != null ? ready : warning));
+
+    if (_cart.isNotEmpty && book != null && exact != null) {
+      final local = book.evaluate(exactKey, _offlineItems, now);
+      final candidate = local.quote;
+      if (candidate == null) {
+        checks.add(OfflineDataCheck('ERPNext / local comparison',
+          local.issue ?? 'Local calculation unavailable', warning));
+      } else {
+        final matches = OfflinePriceBook.sameSnapshot(candidate.snapshot, exact.snapshot);
+        checks.add(OfflineDataCheck('ERPNext / local comparison',
+          'Online: ${exact.currency} ${exact.total} · Local: ${candidate.currency} ${candidate.total}'
+          '\n${matches ? 'Price and tax snapshot matched' : 'Snapshot differs; use verified online quote'}',
+          matches ? ready : missing));
+      }
+    }
 
     final policy = book?.policy;
     final rate = quote?.rate.toString() ?? policy?['usd_to_khr']?.toString();

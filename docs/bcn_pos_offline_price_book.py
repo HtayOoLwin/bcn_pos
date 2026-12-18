@@ -108,8 +108,22 @@ expected_currency = customer.default_currency or profile.currency
 if expected_currency not in ("USD", "KHR") or price_doc.currency != expected_currency:
     frappe.throw("Configure a selling Price List in the customer's invoice currency")
 
+# V2 exports simple Item Price candidates in bulk. It does not evaluate
+# custom/conditional pricing rules, complex taxes, bundles or alternate UOMs.
+# Legacy clients remain on the exhaustive invoice-line verification path.
+bulk_mode = frappe.form_dict.get("price_sync_mode") == "bulk_simple_v2"
+item_tax_table = frappe.get_meta("Item").get_field("taxes")
+group_tax_table = frappe.get_meta("Item Group").get_field("taxes")
+if bulk_mode:
+    # Group templates can be inherited by an item even if Item.taxes is empty.
+    # Fall back to the strict legacy path when this setup has any group tax.
+    if not item_tax_table or not item_tax_table.options or not group_tax_table or not group_tax_table.options:
+        bulk_mode = False
+    elif frappe.db.exists(group_tax_table.options, {"parenttype": "Item Group", "parentfield": "taxes"}):
+        bulk_mode = False
+sync_mode = "bulk_simple_v2" if bulk_mode else "verified_v1"
 after = frappe.form_dict.get("after") or ""
-page_size = min(500, max(1, frappe.utils.cint(frappe.form_dict.get("page_size") or 50)))
+page_size = min(2000 if bulk_mode else 500, max(1, frappe.utils.cint(frappe.form_dict.get("page_size") or 50)))
 filters = {"disabled": 0, "is_sales_item": 1, "has_variants": 0,
     "is_fixed_asset": 0, "has_serial_no": 0, "has_batch_no": 0, "name": [">", after]}
 groups = []
@@ -139,13 +153,13 @@ if not after:
 # A conservative modification watermark allows resuming only when ordinary
 # ERPNext document revisions agree. Compute it at start, resume, and EOF.
 # Unavailable metadata disables durable resume, not pricing verification.
-def price_data_revision(posting_date, profile_name, opening_name, customer_name, price_list, expected_currency, rate, promotion_rules):
+def price_data_revision(posting_date, profile_name, opening_name, customer_name, price_list, expected_currency, rate, promotion_rules, sync_mode, tax_tables):
     revisions = []
     for doctype in ("Item", "Item Price", "Pricing Rule", "Tax Rule",
             "Customer", "Customer Group", "POS Profile", "Price List",
             "Sales Taxes and Charges Template", "Item Tax Template",
             "Company", "Currency Exchange", "Currency", "Mode of Payment",
-            "Account", "Item Group", "UOM", "Territory"):
+            "Account", "Item Group", "UOM", "Territory", "Product Bundle") + tuple(tax_tables):
         counts = frappe.get_all(doctype, fields=[
             {"COUNT": "name", "as": "row_count"},
             {"MAX": "modified", "as": "last_modified"}], limit_page_length=1)
@@ -157,13 +171,17 @@ def price_data_revision(posting_date, profile_name, opening_name, customer_name,
             return None
         revisions.append([doctype, count, modified])
     return json.dumps([posting_date, profile_name, opening_name, customer_name,
-        price_list, expected_currency, rate, promotion_rules, revisions])
+        price_list, expected_currency, rate, promotion_rules, sync_mode, revisions])
 
+tax_tables = []
+for table in (item_tax_table, group_tax_table):
+    if table and table.options and table.options not in tax_tables:
+        tax_tables.append(table.options)
 data_revision = None
 if not after or frappe.utils.cint(frappe.form_dict.get("check_revision")):
     try:
         data_revision = price_data_revision(posting_date, profile.name, opening.name, customer.name,
-            price_list, expected_currency, rate, promotion_rules)
+            price_list, expected_currency, rate, promotion_rules, sync_mode, tax_tables)
     except Exception:
         data_revision = None
 
@@ -172,7 +190,7 @@ page = frappe.get_list("Item", filters=filters, fields=["name", "stock_uom", "sa
 if not page and data_revision is None:
     try:
         data_revision = price_data_revision(posting_date, profile.name, opening.name, customer.name,
-            price_list, expected_currency, rate, promotion_rules)
+            price_list, expected_currency, rate, promotion_rules, sync_mode, tax_tables)
     except Exception:
         data_revision = None
 codes = []
@@ -190,10 +208,22 @@ if codes:
             if price.item_code not in candidates:
                 candidates[price.item_code] = []
             candidates[price.item_code].append(price)
+# V2 filters item-specific taxes and bundle parents in bulk, without loading
+# an Item document for every catalog row. get_list above already scopes all
+# candidates to permitted items; the tax and bundle checks only exclude them.
+bulk_excluded = {}
+if bulk_mode and codes:
+    for tax in frappe.get_all(item_tax_table.options, filters={
+            "parenttype": "Item", "parentfield": "taxes", "parent": ["in", codes]},
+            fields=["parent"], limit_page_length=0):
+        bulk_excluded[tax.parent] = True
+    for bundle in frappe.get_all("Product Bundle", filters={
+            "new_item_code": ["in", codes]}, fields=["new_item_code"], limit_page_length=0):
+        bulk_excluded[bundle.new_item_code] = True
 items = []
 expected_rates = {}
 for row in page:
-    if row.name in excluded_promotion_items:
+    if row.name in excluded_promotion_items or row.name in bulk_excluded:
         continue
     prices = candidates.get(row.name) or []
     if len(prices) == 1 and (not row.sales_uom or row.sales_uom == row.stock_uom):
@@ -201,8 +231,11 @@ for row in page:
         if (price.uom == row.stock_uom and not price.customer and not price.batch_no
             and price.currency == expected_currency and price.price_list_rate > 0
             and frappe.utils.flt(price.get("packing_unit")) <= 1 and frappe.utils.flt(price.get("min_qty")) <= 1):
+            raw_rate = frappe.utils.flt(price.price_list_rate)
+            if bulk_mode and frappe.utils.flt(raw_rate, 0 if expected_currency == "KHR" else 2) != raw_rate:
+                continue
             items.append({"item_code": row.name, "uom": row.stock_uom, "qty": 1})
-            expected_rates[row.name] = frappe.utils.flt(price.price_list_rate)
+            expected_rates[row.name] = raw_rate
 result = {"status": "Ready", "request_id": request_id, "customer": customer.name,
     "pos_profile": profile.name, "opening_entry": opening.name, "currency": expected_currency,
     "posting_date": posting_date, "posting_time": posting_time, "price_list": price_list,
@@ -210,9 +243,15 @@ result = {"status": "Ready", "request_id": request_id, "customer": customer.name
     "next_after": page[-1].name if page else after, "done": not page,
     "rows": [], "policy": None,
     "total_items": total_items, "scanned_items": len(page), "page_size": page_size,
-    "data_revision": data_revision,
+    "data_revision": data_revision, "price_sync_mode": sync_mode,
     "excluded_promotion_items": excluded_promotion_items, "promotion_rules": promotion_rules}
 if items:
+    # Only the supported simple-price V2 path uses a bounded sample invoice.
+    # Policy and representative rates are compared against ERPNext; actual
+    # offline sale sync still re-calculates and compares the full snapshot.
+    invoice_items = items
+    if bulk_mode and len(items) > 3:
+        invoice_items = [items[0], items[len(items) // 2], items[-1]]
     invoice = frappe.get_doc({
         "doctype": "POS Invoice",
         "is_pos": 1,
@@ -233,7 +272,7 @@ if items:
     # Reuse each permission-checked Item document for the post-calculation
     # tax/eligibility checks instead of loading every Item a second time.
     validated_items = {}
-    for row in items:
+    for row in invoice_items:
         qty = frappe.utils.flt(row.get("qty"))
         if not (0 < qty <= 1000000):
             frappe.throw("Invalid quantity")
@@ -302,7 +341,7 @@ if items:
         frappe.throw("ERPNext customer currency or price list differs from offline price list")
     if frappe.utils.flt(invoice.discount_amount) or frappe.utils.flt(invoice.additional_discount_percentage):
         frappe.throw("Offline price book does not support automatic invoice discounts")
-    if len(invoice.items) != len(items):
+    if len(invoice.items) != len(invoice_items):
         frappe.throw("Offline price book does not support auto-added items")
     eligible = []
     for line in invoice.items:
@@ -332,8 +371,22 @@ if items:
     fraction = 0
     if not invoice.get("disable_rounded_total"):
         fraction = frappe.utils.flt(frappe.db.get_value("Currency", currency, "smallest_currency_fraction_value")) or 1
-    result["rows"] = eligible
+    if bulk_mode:
+        verified_codes = {}
+        for row in eligible:
+            verified_codes[row["item_code"]] = True
+        if len(verified_codes) != len(invoice_items):
+            result["status"] = "BulkUnsupported"
+            result["rows"] = []
+        else:
+            # Export only the simple candidates vetted by the preceding metadata
+            # filters; the local engine calculates each purchased quantity later.
+            result["rows"] = [{"item_code": row["item_code"], "uom": row["uom"],
+                "rate": expected_rates[row["item_code"]]} for row in items]
+    else:
+        result["rows"] = eligible
     result["policy"] = {"currency": currency, "usd_to_khr": rate, "conversion_rate": conversion,
+        "price_sync_mode": sync_mode,
         "rounding_increment": fraction, "modes": cash_modes,
         "mode_details": {mode: mode_details[mode] for mode in cash_modes}, "taxes": taxes,
         "excluded_promotion_items": excluded_promotion_items}

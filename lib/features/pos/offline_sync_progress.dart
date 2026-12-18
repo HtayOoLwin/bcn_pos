@@ -2,7 +2,7 @@ import 'package:intl/intl.dart';
 
 /// Independent batch schedule for each customer/currency sync.
 class OfflinePriceBatch {
-  static const sizes = [500, 250, 125, 50, 25];
+  static const sizes = [2000, 1000, 500, 250, 125, 50, 25];
 
   static int? smaller(int current) {
     final index = sizes.indexOf(current);
@@ -16,11 +16,12 @@ class OfflineSyncProgress {
   const OfflineSyncProgress({this.processed, this.total, this.pages = 0,
     this.batchSize, this.serverBatchSize, this.scannedThisPage,
     this.eligibleThisPage, this.retrying = false,
-    this.resumed = false, this.checkpointEnabled});
+    this.resumed = false, this.checkpointEnabled, this.pricingMode});
   final int? processed, total, batchSize, serverBatchSize, scannedThisPage, eligibleThisPage;
   final int pages;
   final bool retrying, resumed;
   final bool? checkpointEnabled;
+  final String? pricingMode;
 
   double? get fraction {
     final done = processed;
@@ -45,6 +46,7 @@ class OfflineSyncProgress {
         ' · Server batch not reported',
       if (scannedThisPage != null) ' · Last page: $scannedThisPage checked',
       if (eligibleThisPage != null) ', $eligibleThisPage eligible',
+      if (pricingMode != null) ' · $pricingMode',
       if (resumed) ' · Resuming saved download',
       if (checkpointEnabled == true) ' · Checkpoint saved',
       if (checkpointEnabled == false) ' · Resume unavailable (server revision missing)',

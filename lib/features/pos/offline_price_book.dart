@@ -97,6 +97,22 @@ class OfflinePriceBook {
     }
   }
 
+  // Server sync compares the full price/tax snapshot, not only totals.
+  static bool sameSnapshot(Object? left, Object? right) {
+    if (left is Map && right is Map) {
+      return left.length == right.length && left.keys.every((key) =>
+        right.containsKey(key) && sameSnapshot(left[key], right[key]));
+    }
+    if (left is List && right is List) {
+      if (left.length != right.length) return false;
+      for (var i = 0; i < left.length; i++) {
+        if (!sameSnapshot(left[i], right[i])) return false;
+      }
+      return true;
+    }
+    return left == right;
+  }
+
   static Decimal number(Object? value) => Decimal.parse(value.toString());
   static Decimal ratio(Decimal a, Decimal b) =>
       (a / b).toDecimal(scaleOnInfinitePrecision: 16);
@@ -241,6 +257,7 @@ class OfflinePriceBookDiskStore {
       db.execute('CREATE TABLE IF NOT EXISTS price_books (scope TEXT PRIMARY KEY, expires_at INTEGER NOT NULL, payload TEXT NOT NULL)');
       db.execute('CREATE TABLE IF NOT EXISTS price_downloads (scope TEXT PRIMARY KEY, expires_at INTEGER NOT NULL, metadata TEXT NOT NULL)');
       db.execute('CREATE TABLE IF NOT EXISTS price_download_rows (scope TEXT NOT NULL, code TEXT NOT NULL, uom TEXT NOT NULL, rate TEXT NOT NULL, PRIMARY KEY(scope,code,uom))');
+      db.execute('CREATE TABLE IF NOT EXISTS price_bulk_rejected (scope TEXT PRIMARY KEY)');
       return db;
     } catch (_) {
       db.close();
@@ -349,6 +366,36 @@ class OfflinePriceBookDiskStore {
     }
   });
 
+  Future<bool> bulkRejected(String scope) => _bulkRejectedOnDisk(path, scope);
+  static Future<bool> _bulkRejectedOnDisk(String path, String scope) => Isolate.run(() {
+    final db = _open(path);
+    try {
+      return db.select('SELECT scope FROM price_bulk_rejected WHERE scope=?', [scope]).isNotEmpty;
+    } finally {
+      db.close();
+    }
+  });
+
+  Future<void> rejectBulk(String scope) => _rejectBulk(path, scope);
+  static Future<void> _rejectBulk(String path, String scope) => Isolate.run(() {
+    final db = _open(path);
+    try {
+      db.execute('BEGIN IMMEDIATE');
+      try {
+        db.execute('INSERT OR IGNORE INTO price_bulk_rejected VALUES (?)', [scope]);
+        db.execute('DELETE FROM price_books WHERE scope=?', [scope]);
+        db.execute('DELETE FROM price_downloads WHERE scope=?', [scope]);
+        db.execute('DELETE FROM price_download_rows WHERE scope=?', [scope]);
+        db.execute('COMMIT');
+      } catch (_) {
+        db.execute('ROLLBACK');
+        rethrow;
+      }
+    } finally {
+      db.close();
+    }
+  });
+
   Future<void> remove(String scope) => _remove(path, scope);
   static Future<void> _remove(String path, String scope) => Isolate.run(() {
     final db = _open(path);
@@ -360,6 +407,10 @@ class OfflinePriceBookDiskStore {
   });
 }
 
+class _BulkPriceUnsupported implements Exception {
+  const _BulkPriceUnsupported();
+}
+
 class OfflinePriceBookService {
   OfflinePriceBookService(this.session, this.setup);
   final AuthSession session;
@@ -368,6 +419,7 @@ class OfflinePriceBookService {
   final _restores = <(String, String), Future<OfflinePriceBook?>>{};
   final _refreshing = <(String, String)>{};
   final _diskLoaded = <(String, String)>{};
+  final _bulkRejected = <(String, String)>{};
   late final Future<OfflinePriceBookDiskStore> _disk = _openDisk();
 
   Future<OfflinePriceBookDiskStore> _openDisk() async {
@@ -387,6 +439,30 @@ class OfflinePriceBookService {
 
   bool loadedFromDisk(String customer, String currency) =>
       _diskLoaded.contains((customer, currency));
+
+  /// A proven mismatch disables the bulk book for this shift/customer.
+  /// Exact quotes remain usable; subsequent downloads use the strict path.
+  Future<bool> rejectIfDifferent(String customer, String currency, String key,
+      String items, OfflineQuote exact) async {
+    final scope = (customer, currency);
+    final current = book(customer, currency);
+    if (current == null || current.policy['price_sync_mode'] != 'bulk_simple_v2') return false;
+    final local = current.quote(key, items, DateTime.now());
+    if (local == null || OfflinePriceBook.sameSnapshot(local.snapshot, exact.snapshot)) {
+      return false;
+    }
+    _bulkRejected.add(scope);
+    _books.remove(scope);
+    _diskLoaded.remove(scope);
+    try {
+      final disk = await _disk;
+      await disk.rejectBulk(_scope(customer, currency));
+    } catch (_) {
+      // The current session must still reject the mismatching book.
+      rethrow;
+    }
+    return true;
+  }
 
   Future<OfflinePriceBook?> restore(String customer, String currency) async {
     final key = (customer, currency);
@@ -408,6 +484,11 @@ class OfflinePriceBookService {
     try {
       final disk = await _disk;
       final saved = await disk.read(_scope(customer, currency));
+      if (saved?.policy['price_sync_mode'] == 'bulk_simple_v2' &&
+          (_bulkRejected.contains((customer, currency)) ||
+              await disk.bulkRejected(_scope(customer, currency)))) {
+        return null;
+      }
       if (saved == null || saved.customer != customer || saved.currency != currency ||
           !saved.validAt(DateTime.now()) || _refreshing.contains((customer, currency))) {
         return null;
@@ -462,8 +543,21 @@ class OfflinePriceBookService {
       }
       if (!continueSync()) return 0;
       try {
-        return await _download(customer, currency, continueSync: continueSync,
-          onProgress: onProgress, onScanProgress: onScanProgress, disk: disk);
+        try {
+          final preferBulk = !_bulkRejected.contains(key) &&
+              !(await disk.bulkRejected(_scope(customer, currency)));
+          return await _download(customer, currency, continueSync: continueSync,
+            onProgress: onProgress, onScanProgress: onScanProgress, disk: disk,
+            preferBulk: preferBulk);
+        } on _BulkPriceUnsupported {
+          // Never mix sampled bulk rows with exhaustively verified rows.
+          _bulkRejected.add(key);
+          await disk.rejectBulk(_scope(customer, currency));
+          if (!continueSync()) return 0;
+          return await _download(customer, currency, continueSync: continueSync,
+            onProgress: onProgress, onScanProgress: onScanProgress, disk: disk,
+            preferBulk: false);
+        }
       } on FormatException {
         // Invalid or changed generation: do not resume its old rows.
         await disk.clearCheckpoint(_scope(customer, currency));
@@ -478,7 +572,7 @@ class OfflinePriceBookService {
       required bool Function() continueSync,
       void Function(int count)? onProgress,
       void Function(OfflineSyncProgress progress)? onScanProgress,
-      required OfflinePriceBookDiskStore disk}) async {
+      required OfflinePriceBookDiskStore disk, bool preferBulk = true}) async {
     final id = const Uuid().v4();
     var receivedAt = DateTime.now();
     DateTime? serverTime;
@@ -490,7 +584,9 @@ class OfflinePriceBookService {
     int pages = 0;
     // Use the API's existing maximum. Reduce the batch only when the server
     // times out; retry the same cursor because this endpoint is read-only.
-    var pageSize = OfflinePriceBatch.sizes.first;
+    var pageSize = preferBulk ? OfflinePriceBatch.sizes.first : 500;
+    var requestedMode = preferBulk ? 'bulk_simple_v2' : 'verified_v1';
+    String? actualMode;
     final cacheScope = _scope(customer, currency);
     String? revision;
     bool resumed = false;
@@ -528,6 +624,15 @@ class OfflinePriceBookService {
           }
           restored[key] = rate;
         }
+        final savedMode = meta['price_sync_mode'];
+        final savedRequestMode = meta['request_mode'];
+        if ((savedMode != 'bulk_simple_v2' && savedMode != 'verified_v1') ||
+            (savedRequestMode != 'bulk_simple_v2' && savedRequestMode != 'verified_v1') ||
+            (savedRequestMode == 'verified_v1' && savedMode != 'verified_v1') ||
+            (!preferBulk && savedMode != 'verified_v1') ||
+            (savedPolicy != null && (savedPolicy['price_sync_mode'] ?? 'verified_v1') != savedMode)) {
+          throw const FormatException('Checkpoint pricing mode changed.');
+        }
         final restoredPages = meta['pages'] as int;
         final restoredSize = meta['page_size'] as int;
         if (restoredPages <= 0 || !OfflinePriceBatch.sizes.contains(restoredSize)) {
@@ -554,6 +659,8 @@ class OfflinePriceBookService {
         processed = restoredProcessed;
         pages = restoredPages;
         pageSize = restoredSize;
+        requestedMode = savedRequestMode as String;
+        actualMode = savedMode as String;
         resumed = true;
       } catch (_) {
         await disk.clearCheckpoint(cacheScope);
@@ -565,7 +672,7 @@ class OfflinePriceBookService {
     onProgress?.call(prices.length);
     onScanProgress?.call(OfflineSyncProgress(
       processed: processed, total: total, pages: pages, batchSize: pageSize,
-      resumed: resumed));
+      resumed: resumed, pricingMode: actualMode ?? requestedMode));
     while (continueSync()) {
       Response<Map<String, dynamic>> response;
       try {
@@ -574,7 +681,8 @@ class OfflinePriceBookService {
           data: {'request_id': id, 'pos_profile': setup.profile,
             'opening_entry': setup.openingEntry, 'customer': customer,
             'after': after, 'page_size': pageSize,
-            'check_revision': checkRevision ? 1 : 0},
+            'check_revision': checkRevision ? 1 : 0,
+            'price_sync_mode': requestedMode},
           options: Options(contentType: Headers.jsonContentType,
             receiveTimeout: const Duration(seconds: 60)),
         );
@@ -588,13 +696,17 @@ class OfflinePriceBookService {
           pageSize = smaller;
           onScanProgress?.call(OfflineSyncProgress(processed: processed,
             total: total, pages: pages, batchSize: pageSize, retrying: true,
-            resumed: resumed));
+            resumed: resumed, pricingMode: actualMode ?? requestedMode));
           continue;
         }
         rethrow;
       }
       if (!continueSync()) return 0;
       final data = response.data?['message'];
+      if (data is Map && data['request_id'] == id &&
+          data['status'] == 'BulkUnsupported' && requestedMode == 'bulk_simple_v2') {
+        throw const _BulkPriceUnsupported();
+      }
       if (data is Map && data['currency'] != currency) {
         throw FormatException('Customer currency mismatch: expected $currency, ERPNext returned ${data['currency']}.');
       }
@@ -605,6 +717,15 @@ class OfflinePriceBookService {
           data['price_list'] is! String || data['posting_date'] is! String) {
         throw const FormatException('Invalid offline price book response.');
       }
+      final mode = data['price_sync_mode'] ?? 'verified_v1';
+      if ((mode != 'bulk_simple_v2' && mode != 'verified_v1') ||
+          (requestedMode == 'verified_v1' && mode != 'verified_v1') ||
+          (actualMode != null && actualMode != mode)) {
+        throw const FormatException('Offline pricing mode changed during sync.');
+      }
+      actualMode = mode as String;
+      final batchUsed = pageSize;
+      if (actualMode == 'verified_v1' && pageSize > 500) pageSize = 500;
       final reportedRevision = data['data_revision'];
       final nextCursor = data['next_after'] as String;
       final eof = data['done'] == true && nextCursor == after &&
@@ -640,6 +761,9 @@ class OfflinePriceBookService {
       if (rawPolicy != null) {
         if (rawPolicy is! Map) throw const FormatException('Invalid offline pricing policy.');
         final incoming = Map<String, dynamic>.from(rawPolicy);
+        if ((incoming['price_sync_mode'] ?? 'verified_v1') != actualMode) {
+          throw const FormatException('Pricing policy mode differs from response.');
+        }
         if (jsonEncode(incoming['excluded_promotion_items']) != jsonEncode(excluded)) {
           throw const FormatException('Pricing Rule exclusions differ from policy.');
         }
@@ -690,17 +814,18 @@ class OfflinePriceBookService {
           'promotion_scope': promotionScopeJson, 'policy': policy,
           'revision': revision, 'after': next, 'pages': pages,
           'page_size': pageSize, 'total': total, 'processed': processed,
+          'price_sync_mode': actualMode, 'request_mode': requestedMode,
           'eligible': prices.length,
         }, pageRows);
       }
       onProgress?.call(prices.length);
       final serverBatch = data['page_size'];
       onScanProgress?.call(OfflineSyncProgress(
-        processed: processed, total: total, pages: pages, batchSize: pageSize,
+        processed: processed, total: total, pages: pages, batchSize: batchUsed,
         serverBatchSize: serverBatch is int && serverBatch > 0 ? serverBatch : null,
         scannedThisPage: scanned is int && scanned >= 0 ? scanned : null,
         eligibleThisPage: (data['rows'] as List).length,
-        resumed: resumed, checkpointEnabled: revision != null));
+        resumed: resumed, checkpointEnabled: revision != null, pricingMode: actualMode));
       if (eof) break;
       after = next;
     }

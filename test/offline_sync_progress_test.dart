@@ -23,7 +23,7 @@ void main() {
   });
 
   test('adaptive batch sizes decrease to 25 without going below it', () {
-    expect(OfflinePriceBatch.sizes, [500, 250, 125, 50, 25]);
+    expect(OfflinePriceBatch.sizes, [2000, 1000, 500, 250, 125, 50, 25]);
     for (var i = 0; i < OfflinePriceBatch.sizes.length - 1; i++) {
       expect(OfflinePriceBatch.smaller(OfflinePriceBatch.sizes[i]),
         OfflinePriceBatch.sizes[i + 1]);
