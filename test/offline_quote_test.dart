@@ -44,6 +44,24 @@ void main() {
       expect(rates.length, 1);
     });
 
+    test('exposes separate free quantity without changing paid rate or qty', () {
+      final pricing = verifiedPreviewPricing(requested, [paid, {...free, 'qty': 2}]);
+      expect(pricing.rates[('LOAD-000002', 'Nos')], Decimal.fromInt(2));
+      expect(pricing.freeQuantities[('LOAD-000002', 'Nos')], Decimal.fromInt(2));
+      expect(requested.single['qty'], 5);
+      expect(verifiedPreviewPricing(requested, [paid]).freeQuantities, isEmpty);
+    });
+
+    test('groups same-item free rows and preserves rates for mixed carts', () {
+      final other = {'item_code': 'OTHER', 'uom': 'Nos', 'qty': 1};
+      final pricing = verifiedPreviewPricing(
+        [...requested, other],
+        [paid, {...other, 'rate': 5, 'amount': 5}, free, {...free, 'qty': 2}],
+      );
+      expect(pricing.freeQuantities, {('LOAD-000002', 'Nos'): Decimal.fromInt(3)});
+      expect(pricing.rates[('OTHER', 'Nos')], Decimal.fromInt(5));
+    });
+
     test('normal cart still works without promotion', () {
       expect(verifiedPreviewRates(requested, [paid]).values.single,
           Decimal.fromInt(2));
