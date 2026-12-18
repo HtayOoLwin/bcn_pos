@@ -105,6 +105,43 @@ void main() {
     expect(quote.snapshot['items'].last['qty'], 1);
     expect(quote.snapshot['base_payable'], 6.15);
   });
+  test('verified recursive KHR promotion handles all odd and even quantities beyond 12', () {
+    final khr = book('KHR', '11000', excluded: ['LOAD-000002']);
+    khr.policy['usd_to_khr'] = 4100;
+    khr.policy['conversion_rate'] = 0.000243902;
+    final template = <String, dynamic>{
+      'item_code': 'LOAD-000002', 'uom': 'Nos', 'rate': 0,
+      'amount': 0, 'net_amount': 0, 'conversion_factor': 1,
+      'discount_percentage': 0, 'discount_amount': 0,
+    };
+    final quantities = <String, dynamic>{
+      for (var qty = 1; qty <= 12; qty++)
+        qty.toString(): {'rate': 12300, 'conversion_rate': 0.000243902,
+          'free_rows': [if (qty >= 2) {...template, 'qty': qty ~/ 2}]},
+    };
+    khr.policy['promotion_quotes'] = {
+      'LOAD-000002': {'uom': 'Nos', 'quantities': quantities,
+        'recursive': {'every': 2, 'free_qty': 1, 'rate': 12300,
+          'conversion_rate': 0.000243902, 'free_row': template}},
+    };
+    final restored = OfflinePriceBook.fromStorage(khr.toStorage());
+    for (var qty = 1; qty <= 100; qty++) {
+      final quote = restored.quote('promo-$qty', cart(qty, 'LOAD-000002'), now)!;
+      expect(quote.total, Decimal.fromInt(12300 * qty), reason: 'qty $qty');
+      expect(quote.snapshot['base_payable'], qty * 3, reason: 'qty $qty');
+      final rows = quote.snapshot['items'] as List;
+      expect(rows.length, qty == 1 ? 1 : 2);
+      expect(rows.first['qty'], qty);
+      if (qty >= 2) {
+        expect(rows.last['qty'], qty ~/ 2);
+        expect(rows.last['rate'], 0);
+      }
+    }
+    // A mismatched sample must never enable an extrapolated formula.
+    quantities['4'] = {'rate': 12300, 'conversion_rate': 0.000243902,
+      'free_rows': [{...template, 'qty': 1}]};
+    expect(() => OfflinePriceBook.fromStorage(khr.toStorage()), throwsFormatException);
+  });
   test('diagnostic gives exact missing item and expiry reasons', () {
     final usd = book('USD', '2.50');
     final missing = usd.evaluate('missing', cart(1, 'UNKNOWN-001'), now);
