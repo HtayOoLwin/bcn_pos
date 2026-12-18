@@ -166,7 +166,9 @@ class _LiveCartPageState extends State<LiveCartPage> {
         _offlineAutoAttempted = true;
         unawaited(_syncOfflineSales());
       }
-      if (previous != 'Online') _queueOfflinePricing(includePresets: true);
+      if (previous != 'Online' || (_pricingWanted.isNotEmpty && !_pricingSyncing)) {
+        _queueOfflinePricing(includePresets: true);
+      }
       if (previous != 'Online' || !_customerService.cacheReady) {
         unawaited(_syncCustomers());
       }
@@ -1291,7 +1293,8 @@ class _LiveCartPageState extends State<LiveCartPage> {
           if (mounted) {
             setState(() {
               if (count == 0) {
-                _pricingErrors[next] = 'Sync interrupted before all price pages were prepared.';
+                _pricingErrors[next] = 'Sync interrupted. Verified checkpoint will resume when online if available.';
+                _pricingWanted.add(next);
               } else {
                 _pricingCounts[next] = count;
               }
@@ -1300,6 +1303,13 @@ class _LiveCartPageState extends State<LiveCartPage> {
         } catch (error) {
           if (mounted) setState(() => _pricingErrors[next] = _diagnosticError(error));
           debugPrint('Offline pricing ${next.$1}: $error');
+          if (error is DioException && (error.type == DioExceptionType.connectionError ||
+              error.type == DioExceptionType.connectionTimeout ||
+              error.type == DioExceptionType.receiveTimeout ||
+              error.type == DioExceptionType.sendTimeout)) {
+            _pricingWanted.add(next);
+            break;
+          }
         } finally {
           if (mounted) setState(() => _pricingActive = null);
         }

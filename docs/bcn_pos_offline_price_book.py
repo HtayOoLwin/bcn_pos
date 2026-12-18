@@ -136,8 +136,45 @@ if not after:
     except Exception:
         total_items = None
 
+# A conservative modification watermark allows resuming only when ordinary
+# ERPNext document revisions agree. Compute it at start, resume, and EOF.
+# Unavailable metadata disables durable resume, not pricing verification.
+def price_data_revision(posting_date, profile_name, opening_name, customer_name, price_list, expected_currency, rate, promotion_rules):
+    revisions = []
+    for doctype in ("Item", "Item Price", "Pricing Rule", "Tax Rule",
+            "Customer", "Customer Group", "POS Profile", "Price List",
+            "Sales Taxes and Charges Template", "Item Tax Template",
+            "Company", "Currency Exchange", "Currency", "Mode of Payment",
+            "Account", "Item Group", "UOM", "Territory"):
+        counts = frappe.get_all(doctype, fields=[
+            {"COUNT": "name", "as": "row_count"},
+            {"MAX": "modified", "as": "last_modified"}], limit_page_length=1)
+        if not counts or counts[0].get("row_count") is None:
+            return None
+        count = frappe.utils.cint(counts[0].get("row_count"))
+        modified = str(counts[0].get("last_modified") or "")
+        if count > 0 and not modified:
+            return None
+        revisions.append([doctype, count, modified])
+    return json.dumps([posting_date, profile_name, opening_name, customer_name,
+        price_list, expected_currency, rate, promotion_rules, revisions])
+
+data_revision = None
+if not after or frappe.utils.cint(frappe.form_dict.get("check_revision")):
+    try:
+        data_revision = price_data_revision(posting_date, profile.name, opening.name, customer.name,
+            price_list, expected_currency, rate, promotion_rules)
+    except Exception:
+        data_revision = None
+
 page = frappe.get_list("Item", filters=filters, fields=["name", "stock_uom", "sales_uom"],
     order_by="name asc", limit_page_length=page_size)
+if not page and data_revision is None:
+    try:
+        data_revision = price_data_revision(posting_date, profile.name, opening.name, customer.name,
+            price_list, expected_currency, rate, promotion_rules)
+    except Exception:
+        data_revision = None
 codes = []
 for row in page:
     codes.append(row.name)
@@ -173,6 +210,7 @@ result = {"status": "Ready", "request_id": request_id, "customer": customer.name
     "next_after": page[-1].name if page else after, "done": not page,
     "rows": [], "policy": None,
     "total_items": total_items, "scanned_items": len(page), "page_size": page_size,
+    "data_revision": data_revision,
     "excluded_promotion_items": excluded_promotion_items, "promotion_rules": promotion_rules}
 if items:
     invoice = frappe.get_doc({

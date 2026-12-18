@@ -15,10 +15,12 @@ class OfflinePriceBatch {
 class OfflineSyncProgress {
   const OfflineSyncProgress({this.processed, this.total, this.pages = 0,
     this.batchSize, this.serverBatchSize, this.scannedThisPage,
-    this.eligibleThisPage, this.retrying = false});
+    this.eligibleThisPage, this.retrying = false,
+    this.resumed = false, this.checkpointEnabled});
   final int? processed, total, batchSize, serverBatchSize, scannedThisPage, eligibleThisPage;
   final int pages;
-  final bool retrying;
+  final bool retrying, resumed;
+  final bool? checkpointEnabled;
 
   double? get fraction {
     final done = processed;
@@ -43,6 +45,9 @@ class OfflineSyncProgress {
         ' · Server batch not reported',
       if (scannedThisPage != null) ' · Last page: $scannedThisPage checked',
       if (eligibleThisPage != null) ', $eligibleThisPage eligible',
+      if (resumed) ' · Resuming saved download',
+      if (checkpointEnabled == true) ' · Checkpoint saved',
+      if (checkpointEnabled == false) ' · Resume unavailable (server revision missing)',
     ].join();
     final format = NumberFormat.decimalPattern('en_US');
     final done = processed;

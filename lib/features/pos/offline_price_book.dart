@@ -239,6 +239,8 @@ class OfflinePriceBookDiskStore {
     try {
       db.execute('PRAGMA busy_timeout=5000');
       db.execute('CREATE TABLE IF NOT EXISTS price_books (scope TEXT PRIMARY KEY, expires_at INTEGER NOT NULL, payload TEXT NOT NULL)');
+      db.execute('CREATE TABLE IF NOT EXISTS price_downloads (scope TEXT PRIMARY KEY, expires_at INTEGER NOT NULL, metadata TEXT NOT NULL)');
+      db.execute('CREATE TABLE IF NOT EXISTS price_download_rows (scope TEXT NOT NULL, code TEXT NOT NULL, uom TEXT NOT NULL, rate TEXT NOT NULL, PRIMARY KEY(scope,code,uom))');
       return db;
     } catch (_) {
       db.close();
@@ -276,6 +278,76 @@ class OfflinePriceBookDiskStore {
           db.close();
         }
       });
+
+  Future<({Map<String, dynamic> metadata, List<List<String>> rows})?> readCheckpoint(String scope) =>
+      _readCheckpoint(path, scope);
+  static Future<({Map<String, dynamic> metadata, List<List<String>> rows})?> _readCheckpoint(
+      String path, String scope) => Isolate.run(() {
+    final db = _open(path);
+    try {
+      // Remove expired generations, including their staging rows.
+      final now = DateTime.now().millisecondsSinceEpoch;
+      db.execute('BEGIN IMMEDIATE');
+      try {
+        db.execute('DELETE FROM price_download_rows WHERE scope IN (SELECT scope FROM price_downloads WHERE expires_at<=?)', [now]);
+        db.execute('DELETE FROM price_downloads WHERE expires_at<=?', [now]);
+        db.execute('COMMIT');
+      } catch (_) {
+        db.execute('ROLLBACK');
+        rethrow;
+      }
+      final meta = db.select('SELECT metadata FROM price_downloads WHERE scope=?', [scope]);
+      if (meta.isEmpty) return null;
+      final rows = db.select('SELECT code,uom,rate FROM price_download_rows WHERE scope=?', [scope]);
+      return (metadata: Map<String, dynamic>.from(jsonDecode(meta.single['metadata'] as String) as Map),
+        rows: [for (final row in rows) [row['code'] as String, row['uom'] as String, row['rate'] as String]]);
+    } finally {
+      db.close();
+    }
+  });
+
+  Future<void> saveCheckpoint(String scope, Map<String, dynamic> metadata,
+      List<List<String>> rows) => _saveCheckpoint(path, scope, metadata, rows);
+  static Future<void> _saveCheckpoint(String path, String scope, Map<String, dynamic> metadata,
+      List<List<String>> rows) => Isolate.run(() {
+    final db = _open(path);
+    try {
+      db.execute('BEGIN IMMEDIATE');
+      try {
+        for (final row in rows) {
+          db.execute('INSERT INTO price_download_rows VALUES (?,?,?,?)', [scope, ...row]);
+        }
+        db.execute('INSERT OR REPLACE INTO price_downloads VALUES (?,?,?)', [
+          scope, (metadata['received_at'] as int) + OfflinePriceBook.lifetime.inMilliseconds,
+          jsonEncode(metadata),
+        ]);
+        db.execute('COMMIT');
+      } catch (_) {
+        db.execute('ROLLBACK');
+        rethrow;
+      }
+    } finally {
+      db.close();
+    }
+  });
+
+  Future<void> clearCheckpoint(String scope) => _clearCheckpoint(path, scope);
+  static Future<void> _clearCheckpoint(String path, String scope) => Isolate.run(() {
+    final db = _open(path);
+    try {
+      db.execute('BEGIN IMMEDIATE');
+      try {
+        db.execute('DELETE FROM price_download_rows WHERE scope=?', [scope]);
+        db.execute('DELETE FROM price_downloads WHERE scope=?', [scope]);
+        db.execute('COMMIT');
+      } catch (_) {
+        db.execute('ROLLBACK');
+        rethrow;
+      }
+    } finally {
+      db.close();
+    }
+  });
 
   Future<void> remove(String scope) => _remove(path, scope);
   static Future<void> _remove(String path, String scope) => Isolate.run(() {
@@ -386,10 +458,17 @@ class OfflinePriceBookService {
         _books.remove(key);
         _diskLoaded.remove(key);
         await disk.remove(_scope(customer, currency));
+        await disk.clearCheckpoint(_scope(customer, currency));
       }
       if (!continueSync()) return 0;
-      return await _download(customer, currency, continueSync: continueSync,
-        onProgress: onProgress, onScanProgress: onScanProgress, disk: disk);
+      try {
+        return await _download(customer, currency, continueSync: continueSync,
+          onProgress: onProgress, onScanProgress: onScanProgress, disk: disk);
+      } on FormatException {
+        // Invalid or changed generation: do not resume its old rows.
+        await disk.clearCheckpoint(_scope(customer, currency));
+        rethrow;
+      }
     } finally {
       _refreshing.remove(key);
     }
@@ -401,7 +480,7 @@ class OfflinePriceBookService {
       void Function(OfflineSyncProgress progress)? onScanProgress,
       required OfflinePriceBookDiskStore disk}) async {
     final id = const Uuid().v4();
-    final receivedAt = DateTime.now();
+    var receivedAt = DateTime.now();
     DateTime? serverTime;
     String? postingDate, policyJson, priceList, promotionScopeJson;
     Map<String, dynamic>? policy;
@@ -412,8 +491,81 @@ class OfflinePriceBookService {
     // Use the API's existing maximum. Reduce the batch only when the server
     // times out; retry the same cursor because this endpoint is read-only.
     var pageSize = OfflinePriceBatch.sizes.first;
+    final cacheScope = _scope(customer, currency);
+    String? revision;
+    bool resumed = false;
+    bool checkRevision = true;
+    final saved = await disk.readCheckpoint(cacheScope);
+    if (saved != null) {
+      try {
+        final meta = saved.metadata;
+        final original = DateTime.fromMillisecondsSinceEpoch(meta['received_at'] as int);
+        final originalServer = DateTime.parse(meta['server_time'] as String);
+        final age = DateTime.now().difference(original);
+        final siteTime = originalServer.add(age);
+        if (age.isNegative || age >= OfflinePriceBook.lifetime ||
+            siteTime.year != originalServer.year || siteTime.month != originalServer.month ||
+            siteTime.day != originalServer.day ||
+            meta['revision'] is! String || (meta['revision'] as String).isEmpty ||
+            meta['after'] is! String || (meta['after'] as String).isEmpty ||
+            meta['eligible'] != saved.rows.length) {
+          throw const FormatException('Checkpoint expired or invalid.');
+        }
+        final savedPolicy = meta['policy'] == null ? null :
+            Map<String, dynamic>.from(meta['policy'] as Map);
+        if (savedPolicy != null) OfflinePriceBook.validatePolicy(savedPolicy, currency);
+        if (saved.rows.isNotEmpty && savedPolicy == null) {
+          throw const FormatException('Checkpoint has no pricing policy.');
+        }
+        final restored = <(String, String), Decimal>{};
+        for (final row in saved.rows) {
+          final key = (row[0], row[1]);
+          final rate = OfflinePriceBook.number(row[2]);
+          final excluded = savedPolicy?['excluded_promotion_items'];
+          if (key.$1.isEmpty || key.$2.isEmpty || rate <= Decimal.zero ||
+              restored.containsKey(key) || (excluded is List && excluded.contains(key.$1))) {
+            throw const FormatException('Invalid checkpoint row.');
+          }
+          restored[key] = rate;
+        }
+        final restoredPages = meta['pages'] as int;
+        final restoredSize = meta['page_size'] as int;
+        if (restoredPages <= 0 || !OfflinePriceBatch.sizes.contains(restoredSize)) {
+          throw const FormatException('Invalid checkpoint progress.');
+        }
+        final restoredDate = meta['posting_date'] as String;
+        final restoredPriceList = meta['price_list'] as String;
+        final restoredScope = meta['promotion_scope'] as String;
+        final restoredTotal = meta['total'] as int?;
+        final restoredProcessed = meta['processed'] as int?;
+        final restoredRevision = meta['revision'] as String;
+        final restoredAfter = meta['after'] as String;
+        receivedAt = original;
+        serverTime = originalServer;
+        postingDate = restoredDate;
+        priceList = restoredPriceList;
+        promotionScopeJson = restoredScope;
+        policy = savedPolicy;
+        policyJson = savedPolicy == null ? null : jsonEncode(savedPolicy);
+        prices.addAll(restored);
+        after = restoredAfter;
+        revision = restoredRevision;
+        total = restoredTotal;
+        processed = restoredProcessed;
+        pages = restoredPages;
+        pageSize = restoredSize;
+        resumed = true;
+      } catch (_) {
+        await disk.clearCheckpoint(cacheScope);
+      }
+    } else {
+      // Remove orphan rows if an earlier operation was interrupted.
+      await disk.clearCheckpoint(cacheScope);
+    }
+    onProgress?.call(prices.length);
     onScanProgress?.call(OfflineSyncProgress(
-      processed: processed, total: total, pages: pages, batchSize: pageSize));
+      processed: processed, total: total, pages: pages, batchSize: pageSize,
+      resumed: resumed));
     while (continueSync()) {
       Response<Map<String, dynamic>> response;
       try {
@@ -421,7 +573,8 @@ class OfflinePriceBookService {
           'api/method/bcn_pos_offline_price_book',
           data: {'request_id': id, 'pos_profile': setup.profile,
             'opening_entry': setup.openingEntry, 'customer': customer,
-            'after': after, 'page_size': pageSize},
+            'after': after, 'page_size': pageSize,
+            'check_revision': checkRevision ? 1 : 0},
           options: Options(contentType: Headers.jsonContentType,
             receiveTimeout: const Duration(seconds: 60)),
         );
@@ -434,7 +587,8 @@ class OfflinePriceBookService {
              code == 502 || code == 504)) {
           pageSize = smaller;
           onScanProgress?.call(OfflineSyncProgress(processed: processed,
-            total: total, pages: pages, batchSize: pageSize, retrying: true));
+            total: total, pages: pages, batchSize: pageSize, retrying: true,
+            resumed: resumed));
           continue;
         }
         rethrow;
@@ -450,6 +604,20 @@ class OfflinePriceBookService {
           data['rows'] is! List || data['done'] is! bool || data['next_after'] is! String ||
           data['price_list'] is! String || data['posting_date'] is! String) {
         throw const FormatException('Invalid offline price book response.');
+      }
+      final reportedRevision = data['data_revision'];
+      final nextCursor = data['next_after'] as String;
+      final eof = data['done'] == true && nextCursor == after &&
+          (data['rows'] as List).isEmpty &&
+          (data['scanned_items'] == null || data['scanned_items'] == 0);
+      if (checkRevision || eof) {
+        if (revision != null && reportedRevision != revision) {
+          throw const FormatException('Price data changed or revision unavailable. Sync again to restart safely.');
+        }
+        if (reportedRevision is String && reportedRevision.isNotEmpty) {
+          revision ??= reportedRevision;
+        }
+        checkRevision = false;
       }
       postingDate ??= data['posting_date'] as String;
       priceList ??= data['price_list'] as String;
@@ -482,6 +650,7 @@ class OfflinePriceBookService {
         policyJson = encoded;
         policy = incoming;
       }
+      final pageRows = <List<String>>[];
       for (final row in data['rows'] as List) {
         if (policy == null || row is! Map || row['item_code'] is! String || row['uom'] is! String) {
           throw const FormatException('Invalid offline price row.');
@@ -493,6 +662,7 @@ class OfflinePriceBookService {
           throw const FormatException('Duplicate or invalid offline item price.');
         }
         prices[key] = rate;
+        pageRows.add([key.$1, key.$2, rate.toString()]);
       }
       final reportedTotal = data['total_items'];
       if (pages == 0 && reportedTotal is int && reportedTotal >= 0) {
@@ -504,24 +674,34 @@ class OfflinePriceBookService {
       } else {
         processed = null;
       }
-      onProgress?.call(prices.length);
       pages++;
+      final next = nextCursor;
+      if (!eof && (next.isEmpty || next == after)) {
+        throw const FormatException('Offline price book cursor did not advance.');
+      }
+      // Commit a whole validated page and its cursor together. No checkpoint
+      // is exposed as a completed/usable price book.
+      if (!eof && revision != null) {
+        if (policy != null) OfflinePriceBook.validatePolicy(policy, currency);
+        await disk.saveCheckpoint(cacheScope, <String, dynamic>{
+          'received_at': receivedAt.millisecondsSinceEpoch,
+          'server_time': serverTime.toIso8601String(),
+          'posting_date': postingDate, 'price_list': priceList,
+          'promotion_scope': promotionScopeJson, 'policy': policy,
+          'revision': revision, 'after': next, 'pages': pages,
+          'page_size': pageSize, 'total': total, 'processed': processed,
+          'eligible': prices.length,
+        }, pageRows);
+      }
+      onProgress?.call(prices.length);
       final serverBatch = data['page_size'];
       onScanProgress?.call(OfflineSyncProgress(
         processed: processed, total: total, pages: pages, batchSize: pageSize,
         serverBatchSize: serverBatch is int && serverBatch > 0 ? serverBatch : null,
         scannedThisPage: scanned is int && scanned >= 0 ? scanned : null,
-        eligibleThisPage: (data['rows'] as List).length));
-      final next = data['next_after'] as String;
-      // Older APIs may claim "done" on a short but nonempty page. Confirm
-      // exhaustion using the next cursor; never commit an incomplete book.
-      if (data['done'] == true && next == after &&
-          (data['rows'] as List).isEmpty && (scanned == null || scanned == 0)) {
-        break;
-      }
-      if (next.isEmpty || next == after) {
-        throw const FormatException('Offline price book cursor did not advance.');
-      }
+        eligibleThisPage: (data['rows'] as List).length,
+        resumed: resumed, checkpointEnabled: revision != null));
+      if (eof) break;
       after = next;
     }
     if (!continueSync()) return 0;
@@ -534,7 +714,8 @@ class OfflinePriceBookService {
       priceList: priceList ?? '');
     if (!book.validAt(DateTime.now())) throw const FormatException('Offline price book already expired.');
     // Persist atomically before exposing a completed generation in memory.
-    await disk.write(_scope(customer, currency), book);
+    await disk.write(cacheScope, book);
+    await disk.clearCheckpoint(cacheScope);
     if (!book.validAt(DateTime.now())) {
       throw const FormatException('Offline price book expired while saving.');
     }

@@ -14,6 +14,36 @@ OfflinePriceBook example(DateTime now, {String currency = 'USD'}) => OfflinePric
 );
 
 void main() {
+  test('each page and cursor survive reopening; staging is not a ready book', () async {
+    final dir = await Directory.systemTemp.createTemp('pos-price-resume-');
+    try {
+      final path = '${dir.path}/books.sqlite';
+      final store = OfflinePriceBookDiskStore(path);
+      final receivedAt = DateTime.now().millisecondsSinceEpoch;
+      await store.saveCheckpoint('KHR', {'received_at': receivedAt, 'after': 'ITEM-001'},
+        [['ITEM-001', 'Nos', '4000']]);
+      final reopened = OfflinePriceBookDiskStore(path);
+      expect(await reopened.read('KHR'), isNull);
+      final saved = await reopened.readCheckpoint('KHR');
+      expect(saved?.metadata['after'], 'ITEM-001');
+      expect(saved?.rows.length, 1);
+      await reopened.saveCheckpoint('KHR', {'received_at': receivedAt, 'after': 'ITEM-002'},
+        [['ITEM-002', 'Nos', '8000']]);
+      final next = await reopened.readCheckpoint('KHR');
+      expect(next?.metadata['after'], 'ITEM-002');
+      expect(next?.rows.length, 2);
+      expect(await reopened.readCheckpoint('USD'), isNull);
+      await expectLater(reopened.saveCheckpoint('KHR',
+        {'received_at': receivedAt, 'after': 'ITEM-003'},
+        [['ITEM-001', 'Nos', '4000']]), throwsA(anything));
+      expect((await reopened.readCheckpoint('KHR'))?.metadata['after'], 'ITEM-002');
+      await reopened.clearCheckpoint('KHR');
+      expect(await reopened.readCheckpoint('KHR'), isNull);
+    } finally {
+      await dir.delete(recursive: true);
+    }
+  });
+
   test('storage round trip preserves the original expiry and decimal rates', () {
     final now = DateTime.now();
     final source = example(now);
