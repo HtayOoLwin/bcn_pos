@@ -1448,10 +1448,16 @@ class _LiveCartPageState extends State<LiveCartPage> {
     final quote = _offlineQuote;
     final itemsReady = _catalog.local.ready && _catalog.local.cachedCount > 0;
     final customersReady = _customerService.cacheReady && _customerService.cachedCount > 0;
+    final snapshotRows = quote?.snapshot['items'];
+    final freeSummary = snapshotRows is List && snapshotRows.length > _cart.length
+        ? snapshotRows.skip(_cart.length).whereType<Map>()
+            .map((row) => '${row['item_code']} × ${row['qty']} ${row['uom']} FOC').join(', ')
+        : 'No free rows in verified snapshot';
     final checks = <OfflineDataCheck>[
       OfflineDataCheck('Offline cart calculation',
         _cart.isEmpty ? 'Scan an item to check calculation'
-          : quote != null ? 'Ready · ${quote.currency} ${quote.total}'
+          : quote != null ? 'Ready · ${quote.currency} ${quote.total}\n'
+              'Source: ${exact != null ? "Exact online cart quote" : "Local price book"}\n$freeSummary'
           : '${_offlineCartIssue()}'
             '${_pricingErrors[(customer, currency)] == null ? '' : '\nPrice sync error: ${_pricingErrors[(customer, currency)]}'}',
         _cart.isEmpty ? warning : quote != null ? ready : missing),
@@ -1623,12 +1629,42 @@ class _LiveCartPageState extends State<LiveCartPage> {
     if (_cart.isNotEmpty) unawaited(_prepareOfflineQuote(_previewRevision));
   }
 
+  Future<void> _refreshOfflinePromotions() async {
+    if (!_canSyncOfflineData) return;
+    final scopes = <(String, String)>{
+      (_customer.code, _primaryCurrency), ('Walk In USD', 'USD'), ('Walk In KHR', 'KHR'),
+    };
+    setState(() => _pricingSyncing = true);
+    try {
+      for (final scope in scopes) {
+        if (!mounted || _connectionStatus != 'Online') break;
+        if (_offlinePrices.book(scope.$1, scope.$2) == null) continue;
+        setState(() {
+          _pricingActive = scope;
+          _pricingErrors.remove(scope);
+        });
+        try {
+          await _offlinePrices.refreshPromotions(scope.$1, scope.$2,
+            continueSync: () => mounted && _connectionStatus == 'Online');
+        } catch (error) {
+          if (mounted) setState(() => _pricingErrors[scope] = _diagnosticError(error));
+        }
+      }
+    } finally {
+      if (mounted) setState(() {
+        _pricingActive = null;
+        _pricingSyncing = false;
+      });
+    }
+  }
+
   Future<void> _showOfflineData() async {
     if (_busy || !mounted) return;
     await showDialog<void>(context: context, builder: (_) => OfflineDataDialog(
       readChecks: _offlineDataChecks, canSync: () => _canSyncOfflineData,
       onSync: _syncOfflineData,
       onRefreshPrices: () => _queueOfflinePricing(includePresets: true, force: true),
+      onRefreshPromotions: () => unawaited(_refreshOfflinePromotions()),
       isTestOffline: () => _testOffline,
       canToggleTestOffline: () => _canToggleTestOffline,
       onToggleTestOffline: _toggleTestOffline,
