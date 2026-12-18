@@ -191,12 +191,16 @@ if items:
     invoice.check_permission("create")
     invoice.check_permission("submit")
 
+    # Reuse each permission-checked Item document for the post-calculation
+    # tax/eligibility checks instead of loading every Item a second time.
+    validated_items = {}
     for row in items:
         qty = frappe.utils.flt(row.get("qty"))
         if not (0 < qty <= 1000000):
             frappe.throw("Invalid quantity")
         item = frappe.get_doc("Item", row.get("item_code"))
         item.check_permission("read")
+        validated_items[item.name] = item
         if item.disabled or not item.is_sales_item or item.has_variants or item.is_fixed_asset:
             frappe.throw("Invalid sales item")
         if item.has_serial_no or item.has_batch_no:
@@ -263,8 +267,8 @@ if items:
         frappe.throw("Offline price book does not support auto-added items")
     eligible = []
     for line in invoice.items:
-        item = frappe.get_doc("Item", line.item_code)
-        if (line.item_code in expected_rates and not item.get("taxes")
+        item = validated_items.get(line.item_code)
+        if (item and line.item_code in expected_rates and not item.get("taxes")
             and not line.get("item_tax_template") and frappe.utils.flt(line.qty) == 1
             and frappe.utils.flt(line.conversion_factor) == 1
             and not frappe.utils.flt(line.discount_amount) and not frappe.utils.flt(line.discount_percentage)

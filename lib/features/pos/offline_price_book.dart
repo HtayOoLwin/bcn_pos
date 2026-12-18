@@ -409,15 +409,31 @@ class OfflinePriceBookService {
     var after = '';
     int? total, processed = 0;
     int pages = 0;
+    // Use the API's existing maximum. Reduce the batch only when the server
+    // times out; retry the same cursor because this endpoint is read-only.
+    var pageSize = 100;
     while (continueSync()) {
-      final response = await session.client.post<Map<String, dynamic>>(
-        'api/method/bcn_pos_offline_price_book',
-        data: {'request_id': id, 'pos_profile': setup.profile,
-          'opening_entry': setup.openingEntry, 'customer': customer,
-          'after': after, 'page_size': 50},
-        options: Options(contentType: Headers.jsonContentType,
-          receiveTimeout: const Duration(seconds: 60)),
-      );
+      Response<Map<String, dynamic>> response;
+      try {
+        response = await session.client.post<Map<String, dynamic>>(
+          'api/method/bcn_pos_offline_price_book',
+          data: {'request_id': id, 'pos_profile': setup.profile,
+            'opening_entry': setup.openingEntry, 'customer': customer,
+            'after': after, 'page_size': pageSize},
+          options: Options(contentType: Headers.jsonContentType,
+            receiveTimeout: const Duration(seconds: 60)),
+        );
+      } on DioException catch (error) {
+        if (!continueSync()) return 0;
+        final code = error.response?.statusCode;
+        if (pageSize > 25 &&
+            (error.type == DioExceptionType.receiveTimeout ||
+             code == 502 || code == 504)) {
+          pageSize ~/= 2;
+          continue;
+        }
+        rethrow;
+      }
       if (!continueSync()) return 0;
       final data = response.data?['message'];
       if (data is Map && data['currency'] != currency) {
