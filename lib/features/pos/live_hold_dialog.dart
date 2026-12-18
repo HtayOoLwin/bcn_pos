@@ -5,10 +5,11 @@ import '../../core/theme.dart';
 class LiveHoldDialog extends StatefulWidget {
   const LiveHoldDialog({super.key, required this.customer,
     required this.lineCount, required this.qty, required this.amount,
-    this.secondaryAmount, this.initialRemark = ''});
+    this.secondaryAmount, this.initialRemark = '', this.offline = false});
 
   final String customer, amount, initialRemark;
   final String? secondaryAmount;
+  final bool offline;
   final int lineCount, qty;
 
   @override
@@ -49,8 +50,8 @@ class _LiveHoldDialogState extends State<LiveHoldDialog> {
             child: Row(children: [
               const Icon(Icons.pause_circle_outline, color: Colors.white, size: 20),
               const SizedBox(width: 8),
-              const Expanded(child: Text('Hold Sale (F4)',
-                style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold))),
+              Expanded(child: Text(widget.offline ? 'Offline Hold (F4)' : 'Hold Sale (F4)',
+                style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold))),
               IconButton(onPressed: () => _close(save: false),
                 icon: const Icon(Icons.close, color: Colors.white, size: 20)),
             ]),

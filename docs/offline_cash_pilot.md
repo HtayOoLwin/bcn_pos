@@ -39,3 +39,25 @@ shift reconciliation and persisted quote preparation are future work.
 Paid queued sales are durable in SQLite; do not delete application data.
 Use a single device per user/profile for the pilot. No receipt is printed
 by the offline save; the ERPNext invoice is available after sync.
+
+## Offline Hold / Recall
+- F4 saves the unpaid cart locally, even if the exact total is not verified.
+  Unknown totals are shown as not verified, not zero.
+- F5 recalls eligible unpaid holds on the same device. Older holds or holds
+  with attempted online payment require online status verification once.
+- For an eligible recalled cart with a valid exact quote, F8 saves offline cash
+  with the original hold UUID. A new/unquoted or expired cart remains unpaid
+  until ERPNext confirms a fresh quote.
+- Pending, failed and synced offline sales all prevent recall of the same UUID.
+  Holds continue using the existing persistent secure-storage format; the
+  SQLite outbox also protects against a crash before hold cleanup.
+
+### Hold / recall test
+1. Scan an online cart and wait for Offline quote ready, disconnect, F4 Hold.
+2. F5 Recall, verify items/customer/quantities, F8 save offline cash.
+3. Verify the hold disappears, Pending sales increases once, and reconnect
+   syncs one invoice. After restart the paid hold must not reappear.
+4. Disconnect and create a new unquoted cart, F4 and F5 must work; F8 must
+   remain disabled until connected and priced.
+5. For an existing legacy hold, reconnect, recall and hold once after server
+   shows Missing; it can then be recalled offline.

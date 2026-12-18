@@ -70,6 +70,28 @@ class OfflineSaleStore {
     }
   }
 
+  /// Includes Pending, Failed and Synced sales. A recorded request must never
+  /// be recalled for another payment, even after it leaves the pending queue.
+  Future<Set<String>> recordedRequestIds() async {
+    final db = await _open();
+    try {
+      return db.select('SELECT request_id FROM offline_sales WHERE scope=?',
+        [_scope]).map((row) => row['request_id'] as String).toSet();
+    } finally {
+      db.close();
+    }
+  }
+
+  Future<bool> hasRequest(String id) async {
+    final db = await _open();
+    try {
+      return db.select('SELECT 1 FROM offline_sales WHERE scope=? AND request_id=?',
+        [_scope, id]).isNotEmpty;
+    } finally {
+      db.close();
+    }
+  }
+
   Future<List<Map<String, dynamic>>> pending() async {
     final db = await _open();
     try {

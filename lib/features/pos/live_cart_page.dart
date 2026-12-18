@@ -841,15 +841,43 @@ class _LiveCartPageState extends State<LiveCartPage> {
   List<HeldSale> _held = [];
   bool _holdsReady = false;
   String? _recalledId;
-  bool get _canHold => !_serverOffline && !_busy && _holdsReady && !_paymentChecking &&
-      !_hasPendingPayment && _cart.isNotEmpty && !_previewLoading && _preview != null && _displayTotal != null;
-  bool get _canRecall => !_serverOffline && !_busy && _holdsReady && !_paymentChecking &&
-      !_hasPendingPayment && _cart.isEmpty && _held.isNotEmpty;
+  bool get _holdActionsReady => !_busy && _holdsReady && _offlineQueueReady &&
+      !_paymentChecking && !_hasPendingPayment && !_offlineSyncing && !_offlineSaveUncertain &&
+      (_connectionStatus == 'Online' || _serverOffline);
+  bool get _canHold => _holdActionsReady && _cart.isNotEmpty &&
+      (_serverOffline || (!_previewLoading && _preview != null && _displayTotal != null));
+  bool get _canRecall => _holdActionsReady && _cart.isEmpty && _held.isNotEmpty;
+
+  HeldSale? get _recalledHold => _held.where((sale) => sale.id == _recalledId).firstOrNull;
+  bool get _offlineRecallAllowed => _recalledId == null ||
+      _recalledHold?.offlineRecallSafe == true;
+
+  Future<void> _setHoldRecallSafe(String id, bool value) async {
+    final sale = _held.where((row) => row.id == id).firstOrNull;
+    if (sale == null) {
+      throw const FormatException('Held sale is missing from local storage.');
+    }
+    if (sale.offlineRecallSafe == value) return;
+    final next = _held.map((row) =>
+      row.id == id ? row.withOfflineRecallSafe(value) : row).toList();
+    await _holdService.save(next);
+    if (mounted) setState(() => _held = next);
+  }
 
   Future<void> _loadHeldSales() async {
     try {
       final sales = await _holdService.load();
-      if (mounted) setState(() { _held = sales; _holdsReady = true; });
+      final paid = await _offlineCheckout.store.recordedRequestIds();
+      final unpaid = sales.where((sale) => !paid.contains(sale.id)).toList();
+      if (unpaid.length != sales.length) {
+        // Recover after a crash between the outbox commit and hold removal.
+        try {
+          await _holdService.save(unpaid);
+        } catch (error) {
+          debugPrint('Paid hold cleanup: $error');
+        }
+      }
+      if (mounted) setState(() { _held = unpaid; _holdsReady = true; });
     } catch (error) {
       _showSearchError('Cannot read held sales. Do not clear application data.');
       debugPrint('Held sales: $error');
@@ -866,14 +894,20 @@ class _LiveCartPageState extends State<LiveCartPage> {
     var saved = false;
     try {
       final id = _recalledId ?? const Uuid().v4();
+      if (await _offlineCheckout.store.hasRequest(id)) {
+        if (mounted) _showSearchError('This sale is already paid locally. Do not hold it again.');
+        return;
+      }
+      if (!mounted) return;
       final customer = _customer;
       final lines = List<HeldLine>.of(_cart);
-      final total = _displayTotal;
-      if (total == null) return;
+      final total = _serverOffline ? _offlineQuote?.total : _displayTotal;
+      if (!_serverOffline && total == null) return;
       final primary = _primaryCurrency;
       final secondary = _secondaryCurrency;
-      final amount = _money(_converted(total, primary), primary);
-      final otherAmount = secondary == null ? null : _money(_converted(total, secondary), secondary);
+      final amount = total == null ? 'Not verified' : _money(total, primary);
+      final otherAmount = secondary == null || total == null
+          ? null : _money(_converted(total, secondary), secondary);
       final previous = _held.where((sale) => sale.id == id).firstOrNull;
       final remark = await showDialog<String>(
         context: context,
@@ -885,6 +919,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
           amount: amount,
           secondaryAmount: otherAmount,
           initialRemark: previous?.remark ?? '',
+          offline: _serverOffline,
         ),
       );
       if (!mounted || remark == null) return;
@@ -893,10 +928,27 @@ class _LiveCartPageState extends State<LiveCartPage> {
           ? previous.number : await _holdService.nextNumber(now, _held);
       if (!mounted) return;
       final sale = HeldSale(id: id, created: now.toIso8601String(),
-        customer: customer, lines: lines, total: total.toString(),
-        totalCurrency: primary, remark: remark, number: number);
+        customer: customer, lines: lines, total: total?.toString() ?? '',
+        totalCurrency: primary, remark: remark, number: number,
+        offlineRecallSafe: previous?.offlineRecallSafe ?? (_recalledId == null));
       final next = [sale, ..._held.where((s) => s.id != id)];
-      await _holdService.save(next);
+      try {
+        await _holdService.save(next);
+      } catch (_) {
+        // A storage write can report failure after persisting the hold.
+        // Verify before leaving a second payable copy of the cart on screen.
+        List<HeldSale> persisted;
+        try {
+          persisted = await _holdService.load();
+        } catch (_) {
+          if (mounted) setState(() => _holdsReady = false);
+          throw const FormatException('Hold save uncertain. Restart and check held sales before payment.');
+        }
+        final stored = persisted.where((row) => row.id == id).firstOrNull;
+        if (stored == null || jsonEncode(stored.toMap()) != jsonEncode(sale.toMap())) {
+          rethrow;
+        }
+      }
       saved = true;
       if (!mounted) return;
       setState(() {
@@ -920,7 +972,8 @@ class _LiveCartPageState extends State<LiveCartPage> {
         _showSearchError('Sale held on this device.');
       } else {
         await showPaymentNotice(context, notice: PaymentNotice.holdFailed,
-          message: 'Could not save sale. Cart retained.');
+          message: _holdsReady ? 'Could not save sale. Cart retained.' :
+             'Hold save uncertain. Restart and check held sales before payment.');
       }
     } finally {
       if (mounted) {
@@ -946,6 +999,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
           sales: _held,
           currency: widget.setup.currency,
           exchange: _exchange,
+          offline: _serverOffline,
           onDelete: _removeHeldSale,
         ),
       );
@@ -954,26 +1008,45 @@ class _LiveCartPageState extends State<LiveCartPage> {
         _showSearchError('Held sale contains incompatible item prices.');
         return;
       }
-      // A previously confirmed payment must never be recalled for a second sale.
-      final status = await widget.session.client.post<Map<String, dynamic>>(
-        'api/method/bcn_pos_complete_payment',
-        data: {'action': 'status', 'request_id': sale.id, 'pos_profile': widget.setup.profile},
-        options: Options(contentType: Headers.jsonContentType),
-      );
-      if (!mounted) return;
-      final result = status.data?['message'];
-      if (result is! Map || result['request_id'] != sale.id) {
-        throw const FormatException('Unverified held sale status');
-      }
-      if (result['status'] == 'Submitted') {
+      // Paid offline requests remain in SQLite even after successful sync.
+      if (await _offlineCheckout.store.hasRequest(sale.id)) {
         await _removeHeldSale(sale.id);
-        _showSearchError('This sale was already paid: ${result['name']}');
+        if (mounted) _showSearchError('This sale is already paid locally.');
         return;
       }
-      if (result['status'] != 'Missing') {
-        _showSearchError('Existing invoice requires administrator review.');
-        return;
+      if (!mounted) return;
+      if (_serverOffline) {
+        if (!sale.offlineRecallSafe) {
+          _showSearchError('Reconnect to verify this held sale before recall.');
+          return;
+        }
+      } else {
+        if (_connectionStatus != 'Online') {
+          _showSearchError('ERPNext connection is not verified.');
+          return;
+        }
+        final status = await widget.session.client.post<Map<String, dynamic>>(
+          'api/method/bcn_pos_complete_payment',
+          data: {'action': 'status', 'request_id': sale.id, 'pos_profile': widget.setup.profile},
+          options: Options(contentType: Headers.jsonContentType),
+        );
+        if (!mounted) return;
+        final result = status.data?['message'];
+        if (result is! Map || result['request_id'] != sale.id) {
+          throw const FormatException('Unverified held sale status');
+        }
+        if (result['status'] == 'Submitted') {
+          await _removeHeldSale(sale.id);
+          if (mounted) _showSearchError('This sale was already paid: ${result['name']}');
+          return;
+        }
+        if (result['status'] != 'Missing') {
+          _showSearchError('Existing invoice requires administrator review.');
+          return;
+        }
+        await _setHoldRecallSafe(sale.id, true);
       }
+      if (!mounted) return;
       setState(() {
         _recalledId = sale.id;
         _customer = sale.customer;
@@ -1052,7 +1125,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
       _offlineCheckout.cached(_offlineCheckout.key(_customer.code, _primaryCurrency, _offlineItems));
 
   Future<void> _prepareOfflineQuote(int revision) async {
-    if (_cart.isEmpty || _customer.code.trim().isEmpty || _recalledId != null) return;
+    if (_cart.isEmpty || _customer.code.trim().isEmpty) return;
     final customer = _customer.code;
     final currency = _primaryCurrency;
     final items = _offlineItems;
@@ -1159,7 +1232,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
         _customer.code.trim().isNotEmpty && widget.setup.openingEntry != null &&
         widget.setup.payments.isNotEmpty &&
         (_serverOffline
-          ? _recalledId == null && _offlineQuote != null && !_previewLoading
+          ? _offlineRecallAllowed && _offlineQuote != null && !_previewLoading
           : _connectionStatus == 'Online' && _offlineRows.isEmpty &&
               !_previewLoading && _previewError == null && _preview != null));
 
@@ -1168,8 +1241,14 @@ class _LiveCartPageState extends State<LiveCartPage> {
     if (quote == null || !_canPay || !_serverOffline) return;
     final customer = _customer.code;
     final items = _offlineItems;
+    final heldId = _recalledId;
+    final id = heldId ?? const Uuid().v4();
     setState(() => _busy = true);
     try {
+      if (await _offlineCheckout.store.hasRequest(id)) {
+        throw const FormatException('This sale is already paid locally.');
+      }
+      if (!mounted) return;
       final tender = await showDialog<Map<String, dynamic>>(
         context: context, barrierDismissible: false,
         builder: (_) => LivePaymentDialog(
@@ -1182,7 +1261,6 @@ class _LiveCartPageState extends State<LiveCartPage> {
       if (_connectionStatus != 'Offline' && _connectionStatus != 'Online') {
         throw const FormatException('Session unavailable. Do not accept cash.');
       }
-      final id = const Uuid().v4();
       final payload = _offlineCheckout.payload(id: id, quote: quote,
         customer: customer, items: items, tender: tender);
       try {
@@ -1205,6 +1283,16 @@ class _LiveCartPageState extends State<LiveCartPage> {
         _offlineAutoAttempted = false;
       });
       _schedulePreview();
+      if (heldId != null) {
+        try {
+          await _removeHeldSale(heldId);
+        } catch (error) {
+          // The durable request ID prevents another payment even if cleanup
+          // fails, and startup will hide that paid hold.
+          debugPrint('Paid offline hold cleanup: $error');
+          if (mounted) _showSearchError('Paid hold could not be removed; it cannot be recalled.');
+        }
+      }
       await _refreshOfflineQueue();
       if (!mounted) return;
       await showDialog<void>(context: context, barrierDismissible: false, builder: (context) =>
@@ -1382,6 +1470,10 @@ class _LiveCartPageState extends State<LiveCartPage> {
           final preview = _preview;
           if (preview == null || _cart.isEmpty || _previewLoading) return;
           final requestId = _recalledId ?? const Uuid().v4();
+          if (_recalledId != null && await _offlineCheckout.store.hasRequest(requestId)) {
+            throw const FormatException('This sale is already paid locally.');
+          }
+          if (!mounted) return;
           final items = jsonEncode(_cart.map((row) => {
             'item_code': row.item.code,
             'uom': row.item.uom,
@@ -1414,6 +1506,11 @@ class _LiveCartPageState extends State<LiveCartPage> {
             throw const FormatException('Invalid currency or tender setup.');
           }
           final quoteExchange = LiveExchange(rate);
+          // Persist the online-attempt guard BEFORE accepting tender.
+          if (_recalledId != null) {
+            await _setHoldRecallSafe(requestId, false);
+            if (!mounted) return;
+          }
           final tender = await showDialog<Map<String, dynamic>>(
             context: context,
             builder: (_) => LivePaymentDialog(

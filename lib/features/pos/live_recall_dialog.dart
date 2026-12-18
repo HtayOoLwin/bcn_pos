@@ -8,10 +8,11 @@ import 'live_payment_status_dialog.dart';
 
 class LiveRecallDialog extends StatefulWidget {
   const LiveRecallDialog({super.key, required this.sales, required this.currency,
-    required this.exchange, required this.onDelete});
+    required this.exchange, required this.onDelete, this.offline = false});
   final List<HeldSale> sales;
   final String currency;
   final LiveExchange? exchange;
+  final bool offline;
   final Future<void> Function(String id) onDelete;
 
   @override
@@ -71,8 +72,10 @@ class _LiveRecallDialogState extends State<LiveRecallDialog> {
 
   int _qty(HeldSale sale) => sale.lines.fold<int>(0, (n, row) => n + row.qty);
 
+  bool _canRecall(HeldSale sale) => !widget.offline || sale.offlineRecallSafe;
+
   void _recall(HeldSale sale) {
-    if (!_deleting) Navigator.pop(context, sale);
+    if (!_deleting && _canRecall(sale)) Navigator.pop(context, sale);
   }
 
   Future<void> _delete(HeldSale sale) async {
@@ -142,7 +145,7 @@ class _LiveRecallDialogState extends State<LiveRecallDialog> {
       child: InkWell(
         borderRadius: BorderRadius.circular(9),
         onTap: _deleting ? null : () => setState(() { _selectedId = sale.id; _error = null; }),
-        onDoubleTap: _deleting ? null : () => _recall(sale),
+        onDoubleTap: _deleting || !_canRecall(sale) ? null : () => _recall(sale),
         child: Padding(padding: const EdgeInsets.all(8), child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -154,6 +157,9 @@ class _LiveRecallDialogState extends State<LiveRecallDialog> {
             Text(sale.customer.name, maxLines: 1, overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontWeight: FontWeight.bold)),
             Text(_date(sale), style: const TextStyle(fontSize: 12, color: muted)),
+            if (widget.offline && !sale.offlineRecallSafe)
+              const Text('Online verification required',
+                style: TextStyle(fontSize: 11, color: red)),
             if (sale.remark.isNotEmpty) ...[
               const SizedBox(height: 3),
               Row(children: [
@@ -226,7 +232,8 @@ class _LiveRecallDialogState extends State<LiveRecallDialog> {
         Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text('${sale.lines.length} lines · ${_qty(sale)} qty',
             style: const TextStyle(fontSize: 12, color: muted)),
-          const Text('Estimated Total', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+          Text(sale.total.isEmpty ? 'Total not verified' : 'Estimated Total',
+            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
         ])),
         Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
           FittedBox(fit: BoxFit.scaleDown, child: Text(_money(_convert(_total(sale), currency, sale.totalCurrency.isEmpty ? widget.currency : sale.totalCurrency), currency),
@@ -255,8 +262,8 @@ class _LiveRecallDialogState extends State<LiveRecallDialog> {
           child: Row(children: [
             const Icon(Icons.history, color: Colors.white, size: 21),
             const SizedBox(width: 8),
-            const Expanded(child: Text('Recall (F5)',
-              style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold))),
+            Expanded(child: Text(widget.offline ? 'Offline Recall (F5)' : 'Recall (F5)',
+              style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold))),
             IconButton(onPressed: _deleting ? null : () => Navigator.pop(context),
               icon: const Icon(Icons.close, color: Colors.white)),
           ])),
@@ -301,7 +308,8 @@ class _LiveRecallDialogState extends State<LiveRecallDialog> {
           const Spacer(),
           OutlinedButton(onPressed: _deleting ? null : () => Navigator.pop(context), child: const Text('Cancel')),
           const SizedBox(width: 8),
-          FilledButton.icon(onPressed: selected == null || _deleting ? null : () => _recall(selected),
+          FilledButton.icon(onPressed: selected == null || _deleting || !_canRecall(selected)
+              ? null : () => _recall(selected),
             icon: const Icon(Icons.shopping_cart_checkout), label: const Text('Recall'),
             style: FilledButton.styleFrom(backgroundColor: green, foregroundColor: Colors.white,
               minimumSize: const Size(100, 36), padding: const EdgeInsets.symmetric(horizontal: 12))),
