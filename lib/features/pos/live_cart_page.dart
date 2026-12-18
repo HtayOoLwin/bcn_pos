@@ -580,7 +580,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
       if (_serverOffline) {
         final verified = currency == _primaryCurrency ? _preview : _secondaryPreview;
         if (verified != null && rate != null) return rate;
-        final bookRate = _offlinePrices.book(customer, currency)?.prices[(item.code, item.uom)];
+        final bookRate = _offlinePrices.book(customer, currency)?.preparedRate(item.code, item.uom, 1);
         if (bookRate != null) return bookRate;
       } else if (rate != null) {
         return rate;
@@ -1494,7 +1494,10 @@ class _LiveCartPageState extends State<LiveCartPage> {
           '$count eligible item/UOM prices · synced: ${date(cached.receivedAt)}',
           if (cached.policy['excluded_promotion_items'] is List &&
               (cached.policy['excluded_promotion_items'] as List).isNotEmpty)
-            'Promotion items needing exact quote: ${(cached.policy['excluded_promotion_items'] as List).join(', ')}',
+            'Promotion items: ${(cached.policy['excluded_promotion_items'] as List).join(', ')}',
+          if (cached.policy['promotion_quotes'] is Map &&
+              (cached.policy['promotion_quotes'] as Map).isNotEmpty)
+            'Prepared promotion quantities (up to 12): ${(cached.policy['promotion_quotes'] as Map).keys.join(', ')}',
           if (isReady) '100% complete',
           if (isReady && _offlinePrices.loadedFromDisk(scope.$1, scope.$2))
             'Restored from local storage · no download needed',
@@ -2253,6 +2256,15 @@ class _LiveCartPageState extends State<LiveCartPage> {
     ),
   );
 
+  String get _offlineFreeItemLabel {
+    if (!_serverOffline) return '';
+    final items = _offlineQuote?.snapshot['items'];
+    if (items is! List || items.length <= _cart.length) return '';
+    return items.skip(_cart.length).whereType<Map>()
+        .map((row) => 'FREE: ${row['item_code']} × ${row['qty']} ${row['uom']}')
+        .join(' · ');
+  }
+
   Widget _summary() => Panel(
     child: LayoutBuilder(
       builder: (context, constraints) {
@@ -2316,7 +2328,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
                           _summaryStatus(
                             _previewError ?? _comparisonError ??
                                 (_previewLoading || _comparisonLoading
-                                    ? 'Updating totals…' : ''),
+                                    ? 'Updating totals…' : _offlineFreeItemLabel),
                             error: _previewError != null,
                           ),
                           _summaryStatus(
