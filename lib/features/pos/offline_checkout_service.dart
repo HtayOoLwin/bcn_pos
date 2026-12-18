@@ -10,10 +10,12 @@ import 'pos_bootstrap.dart';
 /// A quote is tied to the exact customer, shift, currency and ordered cart.
 /// No local estimate (including cached item prices) may authorize payment.
 class OfflineQuote {
-  OfflineQuote(this.key, this.data, this.receivedAt, this.serverTime);
+  OfflineQuote(this.key, this.data, this.receivedAt, this.serverTime,
+      {this.maxAge = const Duration(minutes: 30)});
   final String key;
   final Map<String, dynamic> data;
   final DateTime receivedAt, serverTime;
+  final Duration maxAge;
   Map<String, dynamic> get snapshot =>
       Map<String, dynamic>.from(data['snapshot'] as Map);
   String get currency => data['currency'] as String;
@@ -25,7 +27,7 @@ class OfflineQuote {
 
   DateTime? postingTime(DateTime now) {
     final age = now.difference(receivedAt);
-    if (age.isNegative || age >= const Duration(minutes: 30)) return null;
+    if (age.isNegative || age >= maxAge) return null;
     final time = serverTime.add(age);
     // Never reuse yesterday's price or FX snapshot.
     if (time.year != serverTime.year || time.month != serverTime.month ||

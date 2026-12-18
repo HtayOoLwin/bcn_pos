@@ -146,9 +146,13 @@ class LiveCatalog {
       }
     }
     if (localOnly) {
-      throw FormatException(local.ready
-          ? 'Item could not be verified in the local catalog. Reconnect to ERPNext.'
-          : 'Local catalog unavailable or expired. Reconnect and sync items.');
+      if (!local.ready) {
+        throw const FormatException('Local catalog unavailable or expired. Reconnect and sync items.');
+      }
+      return local.lookup(scanTerm(term), prefix: true, offset: offset)
+          .map(LiveItem.fromMap)
+          .where((item) => item.rate != null && item.currency == setup.currency)
+          .toList();
     }
     final onlineWatch = Stopwatch()..start();
     final response = await session.client.get<Map<String, dynamic>>(

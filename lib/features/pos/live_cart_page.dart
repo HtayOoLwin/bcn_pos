@@ -21,6 +21,7 @@ import 'shift_dialog.dart';
 import 'live_payment_dialog.dart';
 import 'live_payment_service.dart';
 import 'offline_checkout_service.dart';
+import 'offline_price_book.dart';
 import 'live_payment_status_dialog.dart';
 import 'live_hold_service.dart';
 import 'live_hold_dialog.dart';
@@ -108,6 +109,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
         _offlineAutoAttempted = true;
         unawaited(_syncOfflineSales());
       }
+      if (previous != 'Online') _queueOfflinePricing(includePresets: true);
       if (previous != 'Online' || !_customerService.cacheReady) {
         unawaited(_syncCustomers());
       }
@@ -126,7 +128,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
     final color = online ? green : _connectionStatus == 'Checking'
         ? muted : const Color(0xffb45309);
     return Tooltip(
-      message: 'Check ERPNext connection. Offline cash requires a verified cart quote.',
+      message: 'Offline cash uses prepared customer prices or a verified exact cart quote.',
       child: TextButton.icon(
         onPressed: _checkConnection,
         icon: Icon(online ? Icons.wifi : Icons.wifi_off, color: color, size: 16),
@@ -367,6 +369,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
       if (mounted && customer != null && customer.code.trim().isNotEmpty &&
           _recalledId == null && _customer.code == widget.setup.customer) {
         setState(() => _customer = customer);
+        _queueOfflinePricing();
         _schedulePreview(immediate: true);
       }
     } catch (_) {
@@ -400,6 +403,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
         _customer = customer;
         _customerQuery.clear();
       });
+      _queueOfflinePricing();
       _schedulePreview(immediate: true);
     } finally {
       if (mounted) {
@@ -454,7 +458,14 @@ class _LiveCartPageState extends State<LiveCartPage> {
     final customer = _pricingCustomer(currency);
     if (customer != null) {
       final rate = _rates[(_customerKey(customer), currency, item.code, item.uom)];
-      if (rate != null) return rate;
+      if (_serverOffline) {
+        final verified = currency == _primaryCurrency ? _preview : _secondaryPreview;
+        if (verified != null && rate != null) return rate;
+        final bookRate = _offlinePrices.book(customer, currency)?.prices[(item.code, item.uom)];
+        if (bookRate != null) return bookRate;
+      } else if (rate != null) {
+        return rate;
+      }
     }
     final rate = item.priceFor(currency);
     return rate == null ? null : Decimal.tryParse(rate.toString());
@@ -509,7 +520,9 @@ class _LiveCartPageState extends State<LiveCartPage> {
   }
 
   Decimal? _totalFor(String currency) {
-    if (_serverOffline && _offlineQuote == null) return null;
+    if (_serverOffline) {
+      return (currency == _primaryCurrency ? _preview : _secondaryPreview)?.total;
+    }
     final preview = currency == _primaryCurrency ? _preview : _secondaryPreview;
     if (preview != null) return preview.total;
     final subtotal = _subtotalFor(currency);
@@ -1112,6 +1125,47 @@ class _LiveCartPageState extends State<LiveCartPage> {
   }
 
   late final _offlineCheckout = OfflineCheckoutService(widget.session, widget.setup);
+  late final _offlinePrices = OfflinePriceBookService(widget.session, widget.setup);
+  final _pricingWanted = <(String, String)>{};
+  bool _pricingSyncing = false;
+  String? _pricingError;
+
+  void _queueOfflinePricing({bool includePresets = false, bool force = false}) {
+    if (!mounted || _connectionStatus != 'Online') return;
+    void add(String customer, String currency) {
+      if (customer.isNotEmpty && LiveExchange.supports(currency) &&
+          (force || _offlinePrices.book(customer, currency) == null)) {
+        _pricingWanted.add((customer, currency));
+      }
+    }
+    add(_customer.code, _primaryCurrency);
+    if (includePresets) {
+      add('Walk In USD', 'USD');
+      add('Walk In KHR', 'KHR');
+    }
+    if (!_pricingSyncing && _pricingWanted.isNotEmpty) unawaited(_syncOfflinePricing());
+  }
+
+  Future<void> _syncOfflinePricing() async {
+    if (_pricingSyncing || !mounted || _connectionStatus != 'Online') return;
+    setState(() { _pricingSyncing = true; _pricingError = null; });
+    try {
+      while (mounted && _connectionStatus == 'Online' && _pricingWanted.isNotEmpty) {
+        final next = _pricingWanted.first;
+        _pricingWanted.remove(next);
+        try {
+          await _offlinePrices.sync(next.$1, next.$2,
+            continueSync: () => mounted && _connectionStatus == 'Online');
+          if (mounted) setState(() {});
+        } catch (error) {
+          if (mounted) setState(() => _pricingError = LivePaymentService.describe(error));
+          debugPrint('Offline pricing ${next.$1}: $error');
+        }
+      }
+    } finally {
+      if (mounted) setState(() => _pricingSyncing = false);
+    }
+  }
   List<Map<String, dynamic>> _offlineRows = [];
   bool _offlineQueueReady = false;
   bool _offlineSyncing = false;
@@ -1121,8 +1175,15 @@ class _LiveCartPageState extends State<LiveCartPage> {
   String get _offlineItems => jsonEncode(_cart.map((row) => {
     'item_code': row.item.code, 'uom': row.item.uom, 'qty': row.qty,
   }).toList());
-  OfflineQuote? get _offlineQuote => _cart.isEmpty ? null :
-      _offlineCheckout.cached(_offlineCheckout.key(_customer.code, _primaryCurrency, _offlineItems));
+  OfflineQuote? _quoteFor(String customer, String currency) {
+    if (_cart.isEmpty) return null;
+    final items = _offlineItems;
+    final key = _offlineCheckout.key(customer, currency, items);
+    return _offlineCheckout.cached(key) ??
+        _offlinePrices.book(customer, currency)?.quote(key, items, DateTime.now());
+  }
+
+  OfflineQuote? get _offlineQuote => _quoteFor(_customer.code, _primaryCurrency);
 
   Future<void> _prepareOfflineQuote(int revision) async {
     if (_cart.isEmpty || _customer.code.trim().isEmpty) return;
@@ -1151,7 +1212,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
       _comparisonLoading = false;
       _preview = null;
       _secondaryPreview = null;
-      _previewError = 'Offline · this exact cart needs an online quote first';
+      _previewError = 'Offline · cart needs prepared prices or an online quote';
       if (quote != null) {
         final data = quote.snapshot;
         final subtotal = Decimal.parse(data['subtotal'].toString());
@@ -1166,6 +1227,25 @@ class _LiveCartPageState extends State<LiveCartPage> {
               Decimal.parse(row['rate'].toString());
         }
         _previewError = null;
+      }
+      final otherCustomer = _comparisonCustomer;
+      final other = _secondaryCurrency;
+      if (otherCustomer != null && other != null) {
+        final comparison = _quoteFor(otherCustomer, other);
+        if (comparison != null) {
+          final data = comparison.snapshot;
+          final subtotal = Decimal.parse(data['subtotal'].toString());
+          final discount = Decimal.parse(data['discount'].toString());
+          final grand = Decimal.parse(data['grand_total'].toString());
+          _secondaryPreview = (subtotal: subtotal, discount: discount,
+            tax: grand - subtotal + discount, total: comparison.total);
+          for (final raw in data['items'] as List) {
+            final row = raw as Map;
+            _rates[(_customerKey(otherCustomer), other,
+              row['item_code'].toString(), row['uom'].toString())] =
+                Decimal.parse(row['rate'].toString());
+          }
+        }
       }
     });
   }
@@ -1874,6 +1954,12 @@ class _LiveCartPageState extends State<LiveCartPage> {
                     : _syncLabel, style: const TextStyle(color: muted, fontSize: 12))),
                 _connectionIndicator(),
                 if (_offlineQuote != null && !_serverOffline) const Text('Offline quote ready', style: TextStyle(color: green, fontSize: 12)),
+                Tooltip(message: _pricingError ?? 'Prepare offline prices for the selected customer and USD/KHR walk-in customers.',
+                  child: TextButton(onPressed: _pricingSyncing || _connectionStatus != 'Online' ? null :
+                    () => _queueOfflinePricing(includePresets: true, force: true),
+                    child: Text(_pricingSyncing ? 'Syncing prices…' :
+                      _offlinePrices.book(_customer.code, _primaryCurrency) != null
+                        ? 'Offline prices ready' : 'Sync offline prices'))),
                 TextButton(onPressed: _busy || _offlineSyncing ? null : _showOfflineSales,
                   child: Text(_offlineSyncing ? 'Syncing sales…' : !_offlineQueueReady ? 'Sales storage unavailable' : 'Pending sales (${_offlineRows.length})')),
                 TextButton(onPressed: _customerSyncing || _serverOffline ? null : () => _syncCustomers(force: true),

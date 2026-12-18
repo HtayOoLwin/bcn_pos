@@ -61,3 +61,24 @@ by the offline save; the ERPNext invoice is available after sync.
    remain disabled until connected and priced.
 5. For an existing legacy hold, reconnect, recall and hold once after server
    shows Missing; it can then be recalled offline.
+
+## General offline price book (new carts)
+Install the additional authenticated API Server Script `bcn_pos_offline_price_book`
+from `docs/bcn_pos_offline_price_book.py`. Existing online checkout and offline
+sync API remain installed. Open a shift online, sync items and customers,
+and wait for Offline prices ready. The app prepares the selected customer and
+Walk In USD / Walk In KHR automatically. To pre-prepare another customer,
+select that customer online and wait for the price book. Tap Sync offline prices
+for manual refresh. Books are per customer/shift, in memory for up to eight
+hours and only on the server's original posting date.
+
+New eligible carts can be paid offline repeatedly; USD/KHR uses the actual
+customer selling price list, not currency-converted item prices. Supports
+unconditional single Item Price per stock UOM and exclusive On Net Total tax.
+Active selling Pricing Rules, Sales Tax Rules, automatic discounts, batch/serial
+items, alternate UOM, ambiguous prices or midpoint rounding need an exact
+server quote. Unprepared customers cannot authorize offline payment. A
+configuration/price change on reconnect can leave an offline sale pending
+review rather than silently changing the received cash or invoice. Offline
+login/restart without preparation, local printing and noncash payments remain
+outside this phase. No stock reservation is made offline.
