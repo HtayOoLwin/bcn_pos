@@ -35,8 +35,22 @@ class OfflinePriceBook {
     if (quotes is! Map) return null;
     final entry = quotes[code];
     if (entry is! Map || entry['uom'] != uom || entry['quantities'] is! Map) return null;
-    final value = (entry['quantities'] as Map)[qty.toString()];
-    return value is Map ? value : null;
+    if (qty < 1 || qty > 1000000) return null;
+    final exact = (entry['quantities'] as Map)[qty.toString()];
+    if (exact is Map) return exact;
+    final recursive = entry['recursive'];
+    if (recursive is! Map) return null;
+    final every = recursive['every'] as int;
+    final freeQty = (qty ~/ every) * (recursive['free_qty'] as int);
+    if (freeQty > 1000000) return null;
+    return {
+      'rate': recursive['rate'],
+      'conversion_rate': recursive['conversion_rate'],
+      'free_rows': [
+        if (freeQty > 0)
+          {...Map<String, dynamic>.from(recursive['free_row'] as Map), 'qty': freeQty},
+      ],
+    };
   }
 
   Decimal? preparedRate(String code, String uom, int qty) {
@@ -109,7 +123,36 @@ class OfflinePriceBook {
             info['uom'] is! String || info['quantities'] is! Map) {
           throw const FormatException('Invalid promotion item.');
         }
-        for (final row in (info['quantities'] as Map).entries) {
+        final quantities = info['quantities'] as Map;
+        final recursive = info['recursive'];
+        if (recursive != null) {
+          if (recursive is! Map || recursive['every'] is! int ||
+              (recursive['every'] as int) < 1 || (recursive['every'] as int) > 6 ||
+              recursive['free_qty'] is! int || (recursive['free_qty'] as int) <= 0 ||
+              number(recursive['rate']) <= Decimal.zero ||
+              number(recursive['conversion_rate']) != number(policy['conversion_rate']) ||
+              recursive['free_row'] is! Map || quantities.length != 12) {
+            throw const FormatException('Invalid recursive promotion rule.');
+          }
+          final template = Map<String, dynamic>.from(recursive['free_row'] as Map);
+          if (template.length != 8 || template.containsKey('qty')) {
+            throw const FormatException('Invalid recursive promotion row.');
+          }
+          final every = recursive['every'] as int;
+          final freePer = recursive['free_qty'] as int;
+          for (var qty = 1; qty <= 12; qty++) {
+            final sample = quantities[qty.toString()];
+            final freeQty = (qty ~/ every) * freePer;
+            if (sample is! Map ||
+                number(sample['rate']) != number(recursive['rate']) ||
+                !sameSnapshot(sample['free_rows'], [
+                  if (freeQty > 0) {...template, 'qty': freeQty},
+                ])) {
+              throw const FormatException('Recursive promotion does not match verified quantities.');
+            }
+          }
+        }
+        for (final row in quantities.entries) {
           final qty = int.tryParse(row.key.toString());
           final value = row.value;
           if (qty == null || qty < 1 || qty > 12 || value is! Map ||
@@ -222,7 +265,9 @@ class OfflinePriceBook {
         if (requiresPromotionQuote(code)) {
           final entry = _promotion(code, uom, qty);
           if (entry == null || hasPromotion || (policy['taxes'] as List).isNotEmpty) {
-            throw FormatException('Promotion item $code requires a verified exact online cart quote for this quantity or combination.');
+            final diagnostics = policy['promotion_diagnostics'];
+            final reason = diagnostics is Map ? diagnostics[code] : null;
+            throw FormatException('Promotion item $code qty $qty requires a verified exact online cart quote. ${reason ?? "Promotion data not prepared; refresh prices online."}');
           }
           hasPromotion = true;
           for (final free in entry['free_rows'] as List) {
@@ -889,8 +934,12 @@ class OfflinePriceBookService {
         eligibleThisPage: (data['rows'] as List).length,
         resumed: resumed, checkpointEnabled: revision != null, pricingMode: actualMode));
       if (eof) {
-        if (policy != null && data['promotion_quotes'] != null && revision != null) {
-          policy = {...policy, 'promotion_quotes': data['promotion_quotes']};
+        // EOF uses the same verified customer, date, rule scope and price
+        // policy as the completed generation. A missing revision watermark
+        // only disables resume, not fresh server-calculated promotions.
+        if (policy != null && data['promotion_quotes'] != null) {
+          policy = {...policy, 'promotion_quotes': data['promotion_quotes'],
+            'promotion_diagnostics': data['promotion_diagnostics']};
           OfflinePriceBook.validatePolicy(policy, currency);
         }
         break;
