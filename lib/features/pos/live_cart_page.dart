@@ -30,6 +30,44 @@ import 'live_hold_dialog.dart';
 import 'live_recall_dialog.dart';
 import 'package:uuid/uuid.dart';
 
+/// Extract paid cart rates without treating ERPNext's appended same-item
+/// free promotion rows as conflicting prices. The cart itself remains
+/// unchanged so checkout can regenerate promotions exactly once.
+Map<(String, String), Decimal> verifiedPreviewRates(List requested, List rows) {
+  if (requested.isEmpty || rows.length < requested.length) {
+    throw const FormatException('Missing invoice item pricing.');
+  }
+  final rates = <(String, String), Decimal>{};
+  for (var i = 0; i < requested.length; i++) {
+    final original = requested[i];
+    final row = rows[i];
+    if (original is! Map || row is! Map ||
+        original['item_code'] is! String || original['uom'] is! String ||
+        row['item_code'] != original['item_code'] ||
+        row['uom'] != original['uom'] || row['qty'] != original['qty']) {
+      throw const FormatException('Invoice pricing does not match cart.');
+    }
+    final key = (row['item_code'] as String, row['uom'] as String);
+    final rate = Decimal.parse(row['rate'].toString());
+    if (rates.containsKey(key) || rate < Decimal.zero) {
+      throw const FormatException('Ambiguous invoice item pricing.');
+    }
+    rates[key] = rate;
+  }
+  for (final row in rows.skip(requested.length)) {
+    if (row is! Map || row['item_code'] is! String || row['uom'] is! String ||
+        !rates.containsKey((row['item_code'] as String, row['uom'] as String)) ||
+        Decimal.parse(row['qty'].toString()) <= Decimal.zero ||
+        Decimal.parse(row['rate'].toString()) != Decimal.zero ||
+        Decimal.parse(row['amount'].toString()) != Decimal.zero ||
+        (row.containsKey('net_amount') &&
+          Decimal.parse(row['net_amount'].toString()) != Decimal.zero)) {
+      throw const FormatException('Unsupported additional promotion row.');
+    }
+  }
+  return rates;
+}
+
 class LiveCartPage extends StatefulWidget {
   const LiveCartPage({super.key, required this.session, required this.setup});
   final AuthSession session;
@@ -633,16 +671,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
         throw const FormatException('Invalid comparison pricing response.');
       }
       final totals = data['invoice_totals'] as Map;
-      final lines = <(String, String), Decimal>{};
-      for (final raw in data['items'] as List) {
-        if (raw is! Map) throw const FormatException('Invalid comparison item.');
-        final key = (raw['item_code'].toString(), raw['uom'].toString());
-        if (lines.containsKey(key)) throw const FormatException('Ambiguous comparison price.');
-        lines[key] = Decimal.parse(raw['rate'].toString());
-      }
-      if (_cart.any((row) => !lines.containsKey((row.item.code, row.item.uom)))) {
-        throw const FormatException('Missing comparison price.');
-      }
+      final lines = verifiedPreviewRates(jsonDecode(items) as List, data['items'] as List);
       Decimal amount(String key) => Decimal.parse(totals[key].toString());
       final preview = (subtotal: amount('subtotal'), discount: amount('discount'),
         tax: amount('additional_tax'), total: amount('grand_total'));
@@ -748,19 +777,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
       if (data['invoice_currency'] != _primaryCurrency || totals is! Map || lines is! List) {
         throw const FormatException('Invoice currency or pricing response mismatch.');
       }
-      final actualLines = <(String, String), ({Decimal rate})>{};
-      for (final row in lines) {
-        if (row is! Map) throw const FormatException('Invalid invoice item.');
-        final key = (row['item_code'].toString(), row['uom'].toString());
-        final rate = Decimal.parse(row['rate'].toString());
-        if (actualLines.containsKey(key)) {
-          throw const FormatException('Ambiguous invoice item pricing.');
-        }
-        actualLines[key] = (rate: rate);
-      }
-      if (_cart.any((row) => !actualLines.containsKey((row.item.code, row.item.uom)))) {
-        throw const FormatException('Missing invoice item pricing.');
-      }
+      final actualLines = verifiedPreviewRates(jsonDecode(items) as List, lines);
       Decimal amount(String key) => Decimal.parse(totals[key].toString());
       final subtotal = amount('subtotal');
       final discount = amount('discount');
@@ -769,7 +786,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
       setState(() {
         _preview = (subtotal: subtotal, discount: discount, tax: tax, total: total);
         for (final entry in actualLines.entries) {
-          _rates[(_customerKey(customerCode), _primaryCurrency, entry.key.$1, entry.key.$2)] = entry.value.rate;
+          _rates[(_customerKey(customerCode), _primaryCurrency, entry.key.$1, entry.key.$2)] = entry.value;
         }
         _lastAdjustments[(_customerKey(customerCode), _primaryCurrency)] =
             (discount: discount, tax: tax);
@@ -780,7 +797,9 @@ class _LiveCartPageState extends State<LiveCartPage> {
       setState(() {
         _preview = null;
         _previewLoading = false;
-        _previewError = 'Totals unavailable · check ERPNext preview API';
+        _previewError = error is FormatException
+            ? 'Totals unavailable · ${error.message}'
+            : 'Totals unavailable · check ERPNext preview API';
       });
       if (error is DioException) {
         final body = error.response?.data;
@@ -1614,7 +1633,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
         final grand = Decimal.parse(data['grand_total'].toString());
         _preview = (subtotal: subtotal, discount: discount,
           tax: grand - subtotal + discount, total: quote.total);
-        for (final raw in data['items'] as List) {
+        for (final raw in (data['items'] as List).take(_cart.length)) {
           final row = raw as Map;
           _rates[(_customerKey(_customer.code), quote.currency,
             row['item_code'].toString(), row['uom'].toString())] =
@@ -1633,7 +1652,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
           final grand = Decimal.parse(data['grand_total'].toString());
           _secondaryPreview = (subtotal: subtotal, discount: discount,
             tax: grand - subtotal + discount, total: comparison.total);
-          for (final raw in data['items'] as List) {
+          for (final raw in (data['items'] as List).take(_cart.length)) {
             final row = raw as Map;
             _rates[(_customerKey(otherCustomer), other,
               row['item_code'].toString(), row['uom'].toString())] =
