@@ -108,13 +108,14 @@ elif action in ("summary", "close", "status"):
     existing = frappe.get_list(
         "POS Closing Entry",
         filters={"pos_opening_entry": opening.name, "docstatus": ["<", 2]},
-        fields=["name", "status", "docstatus"],
+        fields=["name", "status", "docstatus", "error_message"],
         limit_page_length=2
     )
     if existing:
         frappe.response["message"] = {
             "name": existing[0].name,
             "status": existing[0].status,
+            "error_message": existing[0].error_message if existing[0].status == "Failed" else "",
             "opening_status": opening.status
         }
     elif action == "status":
@@ -492,6 +493,7 @@ elif action in ("summary", "close", "status"):
             frappe.response["message"] = {
                 "name": closing.name,
                 "status": closing.status,
+                "error_message": closing.get("error_message") if closing.status == "Failed" else "",
                 "opening_status": frappe.db.get_value("POS Opening Entry", opening.name, "status")
             }
 else:
