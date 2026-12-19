@@ -124,8 +124,15 @@ if (doc.is_pos and doc.get("is_consolidated") and doc.currency == "KHR"
                     if actual != expected:
                         mismatches.append({"field": field, "actual": actual, "expected": expected})
                 if mismatches:
+                    missing_rows = []
+                    for original in source.items:
+                        if original.name not in source_rows[ref]:
+                            missing_rows.append({"row": original.name, "item_code": original.item_code,
+                                "qty": original.qty, "is_free_item": original.get("is_free_item"),
+                                "amount": original.amount, "net_amount": original.net_amount,
+                                "base_net_amount": original.base_net_amount, "warehouse": original.warehouse})
                     frappe.throw("BCN KHR rounding: source POS Invoice is not an eligible full cash payment: " + ref
-                        + " | " + json.dumps({"mismatches": mismatches, "source_native_payable": source_total,
+                        + " | " + json.dumps({"mismatches": mismatches, "missing_source_rows": missing_rows, "source_native_payable": source_total,
                             "source_base_grand_total": frappe.utils.flt(source.base_grand_total, 2),
                             "source_base_paid_amount": frappe.utils.flt(source.base_paid_amount, 2),
                             "merged_sales_invoice": doc.name}))
@@ -134,7 +141,12 @@ if (doc.is_pos and doc.get("is_consolidated") and doc.currency == "KHR"
                     if (not merged or original.item_code != merged.item_code
                             or frappe.utils.flt(original.qty) != frappe.utils.flt(merged.qty)
                             or frappe.utils.flt(original.net_amount) != frappe.utils.flt(merged.net_amount)
-                            or frappe.utils.flt(original.base_net_amount, 2) != frappe.utils.flt(merged.base_net_amount, 2)):
+                            or frappe.utils.flt(original.base_net_amount, 2) != frappe.utils.flt(merged.base_net_amount, 2)
+                            or (original.get("is_free_item") and (not merged.get("is_free_item")
+                                or original.uom != merged.uom
+                                or frappe.utils.flt(original.conversion_factor) != frappe.utils.flt(merged.conversion_factor)
+                                or frappe.utils.flt(original.stock_qty) != frappe.utils.flt(merged.stock_qty)
+                                or original.warehouse != merged.warehouse))):
                         frappe.throw("BCN KHR rounding: merged row differs from submitted POS Invoice: " + ref)
                 recorded_cash = recorded_cash + frappe.utils.flt(source_payments[0].base_amount, 2)
                 recorded_native = recorded_native + source_total
