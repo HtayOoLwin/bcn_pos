@@ -223,6 +223,12 @@ elif action in ("summary", "close", "status"):
             refs = []
             tax_totals = {}
             groups = {}
+            consolidation_rounding = []
+            dimension_fields = ["cost_center", "project"]
+            for dimension in frappe.get_all("Accounting Dimension", filters={"disabled": 0}, fields=["fieldname"]):
+                if dimension.fieldname not in dimension_fields:
+                    dimension_fields.append(dimension.fieldname)
+            has_pos_return = False
             for row in data.get("invoices"):
                 doctype = row.get("doctype")
                 if doctype not in ("POS Invoice", "Sales Invoice"):
@@ -239,10 +245,48 @@ elif action in ("summary", "close", "status"):
                 if doctype == "POS Invoice":
                     customer = invoice.customer
                     if customer not in groups:
-                        groups[customer] = {"currency": invoice.currency, "rate": conversion, "payments": {}}
+                        groups[customer] = {"currency": invoice.currency, "rate": conversion, "payments": {},
+                            "native_payable": 0, "base_item_total": 0, "safe_cash_only": True, "dimensions": [],
+                            "receivable_accounts": [], "invoice_count": 0}
                     group = groups[customer]
                     if group["currency"] != invoice.currency or group["rate"] != conversion:
                         frappe.throw("Standard consolidation cannot mix currency or exchange rates for customer " + customer)
+                    group["invoice_count"] = group["invoice_count"] + 1
+                    if invoice.is_return:
+                        has_pos_return = True
+                    dim_values = [invoice.get(fieldname) for fieldname in dimension_fields]
+                    if dim_values not in group["dimensions"]:
+                        group["dimensions"].append(dim_values)
+                    if invoice.get("debit_to") not in group["receivable_accounts"]:
+                        group["receivable_accounts"].append(invoice.get("debit_to"))
+                    payable = frappe.utils.flt(invoice.grand_total)
+                    line_base = 0
+                    line_native = 0
+                    for item in invoice.items:
+                        line_base = line_base + frappe.utils.flt(item.base_net_amount, 2)
+                        line_native = line_native + frappe.utils.flt(item.net_amount)
+                    group["native_payable"] = group["native_payable"] + payable
+                    group["base_item_total"] = group["base_item_total"] + line_base
+                    nonzero_payments = [p for p in invoice.payments if frappe.utils.flt(p.amount) or frappe.utils.flt(p.base_amount)]
+                    if (invoice.is_return or invoice.taxes or not invoice.items or payable <= 0
+                            or frappe.utils.flt(invoice.rounded_total or payable) != payable
+                            or frappe.utils.flt(invoice.net_total) != payable
+                            or frappe.utils.flt(line_native) != payable
+                            or frappe.utils.flt(line_base, 2) != frappe.utils.flt(invoice.base_grand_total, 2)
+                            or frappe.utils.flt(line_base, 2) != frappe.utils.flt(invoice.base_net_total, 2)
+                            or frappe.utils.flt(invoice.get("rounding_adjustment"))
+                            or frappe.utils.flt(invoice.get("base_rounding_adjustment"))
+                            or frappe.utils.flt(invoice.get("change_amount"))
+                            or frappe.utils.flt(invoice.get("base_change_amount"))
+                            or frappe.utils.flt(invoice.get("write_off_amount"))
+                            or frappe.utils.flt(invoice.get("base_write_off_amount"))
+                            or frappe.utils.flt(invoice.get("outstanding_amount"))
+                            or frappe.utils.flt(invoice.get("loyalty_amount"))
+                            or frappe.utils.flt(invoice.get("discount_amount"))
+                            or len(nonzero_payments) != 1
+                            or nonzero_payments[0].type != "Cash"
+                            or frappe.utils.flt(nonzero_payments[0].amount) != payable):
+                        group["safe_cash_only"] = False
                 # Standard ERPNext change is separate from payment rows. BCN
                 # same-currency checkout already records net payment and zero
                 # standard change, so its custom change is not deducted again.
@@ -307,14 +351,54 @@ elif action in ("summary", "close", "status"):
                 for tax in invoice.taxes:
                     tax_totals[tax.account_head] = frappe.utils.flt(tax_totals.get(tax.account_head)) + frappe.utils.flt(tax.base_tax_amount_after_discount_amount)
                 refs.append(doctype + ":" + invoice.name)
-            for customer in groups:
+            for customer in sorted(groups.keys()):
                 group = groups[customer]
-                for key in group["payments"]:
+                active_keys = sorted([key for key in group["payments"] if group["payments"][key]["native"] or group["payments"][key]["base"]])
+                for key in active_keys:
                     values = group["payments"][key]
-                    if frappe.utils.flt(values["native"] * group["rate"], 2) != frappe.utils.flt(values["base"], 2):
-                        merged_base = frappe.utils.flt(values["native"] * group["rate"], 2)
-                        recorded_base = frappe.utils.flt(values["base"], 2)
-                        frappe.throw("Consolidated payment rounding mismatch for " + customer + ". Accountant review required. " + json.dumps({"opening_entry": opening.name, "currency": group["currency"], "conversion_rate": group["rate"], "payment_account": key, "native_payment_total": values["native"], "recorded_base_total": recorded_base, "consolidated_base_total": merged_base, "difference_base": frappe.utils.flt(merged_base - recorded_base, 2)}))
+                    merged_base = frappe.utils.flt(values["native"] * group["rate"], 2)
+                    recorded_base = frappe.utils.flt(values["base"], 2)
+                    difference = frappe.utils.flt(merged_base - recorded_base, 2)
+                    if difference:
+                        # The standard merge recomputes the cash base amount. Permit
+                        # only a verified one-cent aggregation difference, with the
+                        # full native cash and consolidated receivable still equal.
+                        parts = key.split("|", 1)
+                        mode = parts[0]
+                        account_name = parts[1]
+                        account = frappe.db.get_value("Account", account_name, ["company", "account_currency", "root_type", "is_group", "disabled"], as_dict=True)
+                        payment_mode = frappe.get_doc("Mode of Payment", mode)
+                        mapped = [entry.default_account for entry in payment_mode.accounts if entry.company == profile.company]
+                        base_items = frappe.utils.flt(group["base_item_total"], 2)
+                        native_payable = frappe.utils.flt(group["native_payable"])
+                        verified = (company_currency == "USD" and group["currency"] == "KHR"
+                            and abs(difference) == 0.01 and group["safe_cash_only"]
+                            and not has_pos_return and len(group["dimensions"]) == 1
+                            and len(group["receivable_accounts"]) == 1
+                            and bool(group["receivable_accounts"][0])
+                            and len(active_keys) == 1 and mode == "Cash KHR"
+                            and account and account.company == profile.company
+                            and account.account_currency == "KHR" and account.root_type == "Asset"
+                            and not account.is_group and not account.disabled
+                            and payment_mode.enabled and payment_mode.type == "Cash"
+                            and mapped == [account_name]
+                            and native_payable == frappe.utils.flt(values["native"])
+                            and base_items == merged_base)
+                        detail = {"opening_entry": opening.name, "currency": group["currency"],
+                            "conversion_rate": group["rate"], "payment_account": key,
+                            "native_payment_total": values["native"], "recorded_base_total": recorded_base,
+                            "consolidated_base_total": merged_base, "difference_base": difference,
+                            "consolidated_base_item_total": base_items, "native_payable": native_payable,
+                            "safe_cash_only": group["safe_cash_only"], "dimension_groups": len(group["dimensions"]),
+                            "contains_return": has_pos_return}
+                        if not verified:
+                            frappe.throw("Consolidated payment rounding mismatch for " + customer + ". Accountant review required. " + json.dumps(detail))
+                        # Expected amounts are USD equivalents, not the native KHR
+                        # count. Align the USD cash reconciliation with the standard
+                        # consolidated posting; do not edit source invoices.
+                        balances[mode]["expected_amount"] = balances[mode]["expected_amount"] + difference
+                        detail["customer"] = customer
+                        consolidation_rounding.append(detail)
             for account in tax_totals:
                 closing.append("taxes", {"account_head": account, "amount": tax_totals[account]})
             for mode in balances:
@@ -322,6 +406,8 @@ elif action in ("summary", "close", "status"):
             closing.grand_total = frappe.utils.flt(closing.grand_total, 2)
             closing.net_total = frappe.utils.flt(closing.net_total, 2)
             closing.total_taxes_and_charges = frappe.utils.flt(closing.total_taxes_and_charges, 2)
+        if opening.get("custom_bcn_cash_snapshot"):
+            consolidation_rounding = []
         rows = []
         for mode in sorted(balances.keys()):
             row = balances[mode]
@@ -331,7 +417,7 @@ elif action in ("summary", "close", "status"):
                 "expected_amount": row["expected_amount"],
                 "currency": mode[-3:] if opening.get("custom_bcn_cash_snapshot") else profile.currency
             })
-        snapshot = json.dumps({"invoices": sorted(refs), "payments": rows, "grand_total": closing.grand_total})
+        snapshot = json.dumps({"invoices": sorted(refs), "payments": rows, "grand_total": closing.grand_total, "consolidation_rounding": consolidation_rounding})
         if action == "summary":
             closing.check_permission("create")
             frappe.response["message"] = {
@@ -342,6 +428,7 @@ elif action in ("summary", "close", "status"):
                 "invoice_count": len(refs),
                 "grand_total": closing.grand_total,
                 "payments": rows,
+                "consolidation_rounding": consolidation_rounding,
                 "snapshot": snapshot
             }
         else:
