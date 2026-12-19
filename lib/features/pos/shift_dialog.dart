@@ -19,6 +19,7 @@ Future<Map<String, dynamic>> shiftRequest(
       'api/method/bcn_pos_shift',
       data: {
         'action': action,
+        'native_cash_version': 2,
         'pos_profile': setup.profile,
         if (setup.openingEntry != null) 'opening_entry': setup.openingEntry,
         if (amounts != null) 'amounts': jsonEncode(amounts),
@@ -77,6 +78,7 @@ class _ShiftDialogState extends State<ShiftDialog> {
   List<Map<String, dynamic>> _rows = [];
   Map<String, dynamic>? _summary;
   bool _busy = false;
+  bool _openingReady = false;
   bool _submitting = false;
   bool _closeAttempted = false;
   String? _error;
@@ -99,18 +101,44 @@ class _ShiftDialogState extends State<ShiftDialog> {
   void initState() {
     super.initState();
     if (widget.opening) {
-      for (final mode in widget.setup.payments.toSet()) {
-        _inputs[mode] = TextEditingController(text: '0.00');
-      }
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !_busy && !_uncertain) {
-          _openShiftFocus.requestFocus();
-        }
-      });
+      _loadOpeningConfig();
     } else {
       _exchange = widget.exchange;
       _load();
       if (_exchange == null) _loadExchange();
+    }
+  }
+
+  Future<void> _loadOpeningConfig() async {
+    if (_busy) return;
+    setState(() { _busy = true; _openingReady = false; _error = null; });
+    try {
+      final result = await shiftRequest(widget.session, widget.setup, 'opening_config');
+      final payments = result['payments'];
+      if (result['status'] != 'Ready' || result['native_cash_version'] != 2 ||
+          payments is! List || payments.isEmpty) {
+        throw const FormatException('Update the bcn_pos_shift Server Script before opening a shift.');
+      }
+      final rows = payments.map((row) => Map<String, dynamic>.from(row as Map)).toList();
+      if (rows.any((r) => r['mode_of_payment'] is! String || r['currency'] is! String) ||
+          rows.map((r) => r['mode_of_payment']).toSet().length != rows.length ||
+          rows.map((r) => r['mode_of_payment']).toSet().difference(widget.setup.payments.toSet()).isNotEmpty ||
+          widget.setup.payments.toSet().difference(rows.map((r) => r['mode_of_payment']).toSet()).isNotEmpty) {
+        throw const FormatException('Invalid opening payment currencies.');
+      }
+      if (!mounted) return;
+      setState(() {
+        _rows = rows;
+        for (final row in rows) {
+          final mode = row['mode_of_payment'] as String;
+          _inputs.putIfAbsent(mode, () => TextEditingController(text: row['currency'] == 'KHR' ? '0' : '0.00'));
+        }
+        _openingReady = true;
+      });
+    } catch (error) {
+      if (mounted) setState(() => _error = _describe(error));
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -164,6 +192,7 @@ class _ShiftDialogState extends State<ShiftDialog> {
       }
       final rows = payments.map((row) => Map<String, dynamic>.from(row as Map)).toList();
       final previousCounts = {for (final entry in _inputs.entries) entry.key: entry.value.text};
+      final previousCurrencies = {for (final row in _rows) row['mode_of_payment']: row['currency']};
       final previousInputs = _inputs.values.toList();
       _inputs.clear();
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -173,7 +202,7 @@ class _ShiftDialogState extends State<ShiftDialog> {
       });
       for (final row in rows) {
         final mode = row['mode_of_payment'].toString();
-        _inputs[mode] = TextEditingController(text: previousCounts[mode] ?? '');
+        _inputs[mode] = TextEditingController(text: previousCurrencies[mode] == row['currency'] ? previousCounts[mode] ?? '' : '');
       }
       setState(() {
         _rows = rows;
@@ -196,7 +225,7 @@ class _ShiftDialogState extends State<ShiftDialog> {
   }
 
   Future<void> _submit() async {
-    if (_busy || _uncertain || (!widget.opening && _summary == null)) return;
+    if (_busy || _uncertain || (widget.opening && !_openingReady) || (!widget.opening && _summary == null)) return;
     if (!widget.opening) {
       setState(() {
         _closeAttempted = true;
@@ -275,19 +304,23 @@ class _ShiftDialogState extends State<ShiftDialog> {
   }
 
   final _number = NumberFormat('#,##0.00', 'en_US');
+  final _khrNumber = NumberFormat('#,##0', 'en_US');
+
+  String _modeCurrency(String mode) => _rows.where((r) => r['mode_of_payment'] == mode).firstOrNull?['currency']?.toString() ?? widget.setup.currency;
+  NumberFormat _modeNumber(String mode) => _modeCurrency(mode) == 'KHR' ? _khrNumber : _number;
 
   double? _parseAmount(String value) =>
       double.tryParse(value.replaceAll(',', '').trim());
 
-  String _formatAmount(Object? value) {
+  String _formatAmount(Object? value, String mode) {
     final amount = _parseAmount(value?.toString() ?? '');
-    return amount == null || !amount.isFinite ? '—' : _number.format(amount);
+    return amount == null || !amount.isFinite ? '—' : _modeNumber(mode).format(amount);
   }
 
   Color get _accent => green;
 
   String get _currencyLabel {
-    if (!widget.opening && _summary?['native_cash'] == true) {
+    if (_rows.map((r) => r['currency']).toSet().length > 1 || (!widget.opening && _summary?['native_cash'] == true)) {
       return 'Payment currencies';
     }
     return 'Amounts in ${widget.setup.currency}';
@@ -296,8 +329,8 @@ class _ShiftDialogState extends State<ShiftDialog> {
   void _reset() {
     if (_busy || _uncertain) return;
     setState(() {
-      for (final input in _inputs.values) {
-        input.text = '0.00';
+      for (final entry in _inputs.entries) {
+        entry.value.text = _modeCurrency(entry.key) == 'KHR' ? '0' : '0.00';
       }
       _error = null;
     });
@@ -334,7 +367,7 @@ class _ShiftDialogState extends State<ShiftDialog> {
       if (!focused && mounted && identical(_inputs[mode], input)) {
         final value = _parseAmount(input.text);
         if (value != null && value.isFinite && value >= 0 && value <= 1000000000000) {
-          input.text = _number.format(value);
+          input.text = _modeNumber(mode).format(value);
           setState(() {});
         }
       }
@@ -343,16 +376,17 @@ class _ShiftDialogState extends State<ShiftDialog> {
       controller: input,
       enabled: !_busy && !_uncertain,
       textAlign: TextAlign.right,
-      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      keyboardType: TextInputType.numberWithOptions(decimal: _modeCurrency(mode) != 'KHR'),
       inputFormatters: [
         TextInputFormatter.withFunction((oldValue, newValue) {
           final raw = newValue.text.replaceAll(',', '');
-          return RegExp(r'^\d{0,13}(\.\d{0,2})?$').hasMatch(raw) ? newValue : oldValue;
+          final pattern = _modeCurrency(mode) == 'KHR' ? RegExp(r'^\d{0,13}$') : RegExp(r'^\d{0,13}(\.\d{0,2})?$');
+          return pattern.hasMatch(raw) ? newValue : oldValue;
         }),
       ],
       style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
       decoration: InputDecoration(
-        hintText: widget.opening ? '0.00' : 'Enter amount',
+        hintText: widget.opening ? (_modeCurrency(mode) == 'KHR' ? '0' : '0.00') : 'Enter amount',
         hintStyle: widget.opening ? null : const TextStyle(color: muted, fontSize: 11),
         suffixIcon: widget.opening ? null : Icon(
           _matched(mode) ? Icons.check_circle : _hasDifference(mode) ? Icons.error_outline : Icons.circle_outlined,
@@ -380,8 +414,8 @@ class _ShiftDialogState extends State<ShiftDialog> {
       style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
   );
 
-  Widget _moneyCell(Object? value, {Color? color}) => Expanded(
-    child: Text(_formatAmount(value), textAlign: TextAlign.right,
+  Widget _moneyCell(Object? value, String mode, {Color? color}) => Expanded(
+    child: Text(_formatAmount(value, mode), textAlign: TextAlign.right,
       style: TextStyle(fontSize: 13, color: color, fontWeight: color == null ? FontWeight.normal : FontWeight.w600)),
   );
 
@@ -439,15 +473,15 @@ class _ShiftDialogState extends State<ShiftDialog> {
         ])),
         const SizedBox(width: 8),
         if (!widget.opening) ...[
-          _moneyCell(row['opening_amount']),
+          _moneyCell(row['opening_amount'], mode),
           const SizedBox(width: 8),
-          _moneyCell(row['expected_amount']),
+          _moneyCell(row['expected_amount'], mode),
           const SizedBox(width: 8),
         ],
         Expanded(flex: 2, child: _amountField(input, mode)),
         if (!widget.opening) ...[
           const SizedBox(width: 8),
-          _moneyCell(difference, color: differenceColor),
+          _moneyCell(difference, mode, color: differenceColor),
         ],
       ]),
     );
@@ -464,12 +498,13 @@ class _ShiftDialogState extends State<ShiftDialog> {
     final currency = widget.setup.currency;
     final total = Decimal.tryParse(_summary!['grand_total'].toString());
     final other = currency == 'USD' ? 'KHR' : currency == 'KHR' ? 'USD' : null;
+    final nativeCash = _summary?['native_cash'] == true;
     final converted = total == null || other == null ? null : _exchange?.convert(total, currency, other);
     return Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-      const Text('Total Sales', style: TextStyle(color: muted, fontSize: 11)),
+      Text(nativeCash ? 'Total Sales ($currency base)' : 'Total Sales', style: const TextStyle(color: muted, fontSize: 11)),
       FittedBox(fit: BoxFit.scaleDown, child: Text(_salesMoney(total, currency),
         style: const TextStyle(color: green, fontWeight: FontWeight.bold, fontSize: 17))),
-      if (other != null)
+      if (other != null && !nativeCash)
         Text(converted == null ? '$other —' : '≈ ${_salesMoney(converted, other)}',
           textAlign: TextAlign.right, style: const TextStyle(color: muted, fontSize: 12)),
     ]);
@@ -585,6 +620,10 @@ class _ShiftDialogState extends State<ShiftDialog> {
                 if (_summary != null) ...[
                   _summaryStrip(),
                   const SizedBox(height: 8),
+                  if ((_summary?['native_cash_note']?.toString() ?? '').isNotEmpty) ...[
+                    Text(_summary!['native_cash_note'].toString(), style: const TextStyle(color: muted, fontSize: 12)),
+                    const SizedBox(height: 8),
+                  ],
                   if (rounding is List && rounding.isNotEmpty) ...[
                     _notice('Verified USD consolidation rounding', [
                       for (final row in rounding.whereType<Map>())
@@ -630,8 +669,8 @@ class _ShiftDialogState extends State<ShiftDialog> {
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               child: Row(children: [
-                if (!widget.opening)
-                  OutlinedButton.icon(onPressed: _busy ? null : _load,
+                if (!widget.opening || !_openingReady)
+                  OutlinedButton.icon(onPressed: _busy ? null : (widget.opening ? _loadOpeningConfig : _load),
                     icon: _busy && !_submitting
                       ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
                       : const Icon(Icons.refresh, size: 18),
@@ -656,7 +695,7 @@ class _ShiftDialogState extends State<ShiftDialog> {
                       return null;
                     }),
                   ),
-                  onPressed: _busy || _uncertain || (!widget.opening && _summary == null) ? null : _submit,
+                  onPressed: _busy || _uncertain || (widget.opening && !_openingReady) || (!widget.opening && _summary == null) ? null : _submit,
                   icon: _submitting
                     ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
                     : Icon(widget.opening ? Icons.login : Icons.lock_outline, size: 18),
