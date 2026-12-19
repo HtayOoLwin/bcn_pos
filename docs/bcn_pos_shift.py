@@ -199,7 +199,9 @@ elif action in ("summary", "close", "status"):
             for customer in groups:
                 group = groups[customer]
                 if frappe.utils.flt(group["native"] * group["conversion"], 2) != frappe.utils.flt(group["base"], 2):
-                    frappe.throw("Consolidated payment rounding mismatch for " + customer + ". Accountant review required.")
+                    merged_base = frappe.utils.flt(group["native"] * group["conversion"], 2)
+                    recorded_base = frappe.utils.flt(group["base"], 2)
+                    frappe.throw("Consolidated payment rounding mismatch for " + customer + ". Accountant review required. " + json.dumps({"opening_entry": opening.name, "currency": group["currency"], "conversion_rate": group["conversion"], "payment_mode": clearing_mode, "native_payment_total": group["native"], "recorded_base_total": recorded_base, "consolidated_base_total": merged_base, "difference_base": frappe.utils.flt(merged_base - recorded_base, 2)}))
             for account in tax_totals:
                 closing.append("taxes", {"account_head": account, "amount": tax_totals[account]})
         else:
@@ -310,7 +312,9 @@ elif action in ("summary", "close", "status"):
                 for key in group["payments"]:
                     values = group["payments"][key]
                     if frappe.utils.flt(values["native"] * group["rate"], 2) != frappe.utils.flt(values["base"], 2):
-                        frappe.throw("Consolidated payment rounding mismatch for " + customer + ". Accountant review required.")
+                        merged_base = frappe.utils.flt(values["native"] * group["rate"], 2)
+                        recorded_base = frappe.utils.flt(values["base"], 2)
+                        frappe.throw("Consolidated payment rounding mismatch for " + customer + ". Accountant review required. " + json.dumps({"opening_entry": opening.name, "currency": group["currency"], "conversion_rate": group["rate"], "payment_account": key, "native_payment_total": values["native"], "recorded_base_total": recorded_base, "consolidated_base_total": merged_base, "difference_base": frappe.utils.flt(merged_base - recorded_base, 2)}))
             for account in tax_totals:
                 closing.append("taxes", {"account_head": account, "amount": tax_totals[account]})
             for mode in balances:
