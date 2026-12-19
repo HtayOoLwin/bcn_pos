@@ -578,7 +578,8 @@ class _ShiftDialogState extends State<ShiftDialog> {
                   if (rounding is List && rounding.isNotEmpty) ...[
                     _notice('Verified USD consolidation rounding', [
                       for (final row in rounding.whereType<Map>())
-                        '${row['customer']}: USD ${row['recorded_base_total']} → ${row['consolidated_base_total']} (difference ${row['difference_base']}). Native KHR cash unchanged.',
+                        '${row['customer']}: cash USD ${row['recorded_base_total']} → ${row['consolidated_base_total']} (difference ${row['difference_base']}). Native KHR cash unchanged.'
+                        '${row['base_rounding_adjustment'] != null && row['base_rounding_adjustment'] != 0 ? ' Item base rounding: USD ${row['base_rounding_adjustment']} (Round Off Account on submission).' : ''}',
                     ], success: true),
                     const SizedBox(height: 8),
                   ],
