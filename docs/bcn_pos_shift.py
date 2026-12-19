@@ -265,6 +265,8 @@ elif action in ("summary", "close", "status"):
                     for item in invoice.items:
                         line_base = line_base + frappe.utils.flt(item.base_net_amount, 2)
                         line_native = line_native + frappe.utils.flt(item.net_amount)
+                        if frappe.utils.flt(item.base_net_amount, 2) != frappe.utils.flt(frappe.utils.flt(item.net_amount) * conversion, 2):
+                            group["safe_cash_only"] = False
                     group["native_payable"] = group["native_payable"] + payable
                     group["base_item_total"] = group["base_item_total"] + line_base
                     nonzero_payments = [p for p in invoice.payments if frappe.utils.flt(p.amount) or frappe.utils.flt(p.base_amount)]
@@ -359,20 +361,21 @@ elif action in ("summary", "close", "status"):
                     merged_base = frappe.utils.flt(values["native"] * group["rate"], 2)
                     recorded_base = frappe.utils.flt(values["base"], 2)
                     difference = frappe.utils.flt(merged_base - recorded_base, 2)
-                    if difference:
-                        # The standard merge recomputes the cash base amount. Permit
-                        # only a verified one-cent aggregation difference, with the
-                        # full native cash and consolidated receivable still equal.
+                    base_items = frappe.utils.flt(group["base_item_total"], 2)
+                    item_difference = frappe.utils.flt(merged_base - base_items, 2)
+                    if difference or (group["currency"] == "KHR" and group["safe_cash_only"] and item_difference):
+                        # Cash and item rounding are separate. A base-only item
+                        # adjustment requires the independently validating
+                        # Sales Invoice Before Submit script to be installed.
                         parts = key.split("|", 1)
                         mode = parts[0]
                         account_name = parts[1]
                         account = frappe.db.get_value("Account", account_name, ["company", "account_currency", "root_type", "is_group", "disabled"], as_dict=True)
                         payment_mode = frappe.get_doc("Mode of Payment", mode)
                         mapped = [entry.default_account for entry in payment_mode.accounts if entry.company == profile.company]
-                        base_items = frappe.utils.flt(group["base_item_total"], 2)
                         native_payable = frappe.utils.flt(group["native_payable"])
                         verified = (company_currency == "USD" and group["currency"] == "KHR"
-                            and abs(difference) == 0.01 and group["safe_cash_only"]
+                            and abs(difference) <= 0.01 and group["safe_cash_only"]
                             and not has_pos_return and len(group["dimensions"]) == 1
                             and len(group["receivable_accounts"]) == 1
                             and bool(group["receivable_accounts"][0])
@@ -383,12 +386,27 @@ elif action in ("summary", "close", "status"):
                             and payment_mode.enabled and payment_mode.type == "Cash"
                             and mapped == [account_name]
                             and native_payable == frappe.utils.flt(values["native"])
-                            and base_items == merged_base)
+                            and abs(item_difference) <= 0.02)
+                        if verified and item_difference:
+                            hook = frappe.db.get_value("Server Script", "BCN KHR Consolidated Rounding", ["script_type", "reference_doctype", "doctype_event", "disabled", "script"], as_dict=True)
+                            if (not hook or hook.disabled or hook.script_type != "DocType Event"
+                                    or hook.reference_doctype != "Sales Invoice" or hook.doctype_event != "Before Submit"
+                                    or "BCN KHR consolidated rounding v1" not in (hook.script or "")):
+                                frappe.throw("Install and enable Server Script BCN KHR Consolidated Rounding (Sales Invoice / Before Submit) before closing this shift.")
+                            if profile.get("disable_rounded_total"):
+                                frappe.throw("BCN KHR rounding requires Rounded Total enabled on POS Profile")
+                            config = frappe.db.get_value("Company", profile.company, ["round_off_account", "round_off_cost_center"], as_dict=True)
+                            round_account = frappe.db.get_value("Account", config.round_off_account, ["company", "account_currency", "root_type", "is_group", "disabled"], as_dict=True) if config and config.round_off_account else None
+                            center = frappe.db.get_value("Cost Center", config.round_off_cost_center, ["company", "is_group"], as_dict=True) if config and config.round_off_cost_center else None
+                            if (not round_account or round_account.company != profile.company or round_account.account_currency != "USD"
+                                    or round_account.root_type not in ("Income", "Expense") or round_account.is_group or round_account.disabled
+                                    or not center or center.company != profile.company or center.is_group):
+                                frappe.throw("Configure Company USD Round Off Account and Round Off Cost Center before closing this shift")
                         detail = {"opening_entry": opening.name, "currency": group["currency"],
                             "conversion_rate": group["rate"], "payment_account": key,
                             "native_payment_total": values["native"], "recorded_base_total": recorded_base,
                             "consolidated_base_total": merged_base, "difference_base": difference,
-                            "consolidated_base_item_total": base_items, "native_payable": native_payable,
+                            "consolidated_base_item_total": base_items, "base_rounding_adjustment": item_difference, "native_payable": native_payable,
                             "safe_cash_only": group["safe_cash_only"], "dimension_groups": len(group["dimensions"]),
                             "contains_return": has_pos_return}
                         if not verified:
