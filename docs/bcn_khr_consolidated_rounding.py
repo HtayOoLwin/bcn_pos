@@ -83,23 +83,52 @@ if (doc.is_pos and doc.get("is_consolidated") and doc.currency == "KHR"
                 source = frappe.get_doc("POS Invoice", ref)
                 source_total = frappe.utils.flt(source.grand_total)
                 source_payments = [p for p in source.payments if frappe.utils.flt(p.amount) or frappe.utils.flt(p.base_amount)]
-                if (source.docstatus != 1 or source.get("consolidated_invoice")
-                        or source.company != doc.company or source.customer != doc.customer
-                        or source.pos_profile != doc.pos_profile or source.currency != "KHR"
-                        or source.debit_to != doc.debit_to or frappe.utils.flt(source.conversion_rate) != conversion
-                        or source.is_return or source.taxes or frappe.utils.flt(source.discount_amount)
-                        or frappe.utils.flt(source.loyalty_amount) or frappe.utils.flt(source.outstanding_amount)
-                        or frappe.utils.flt(source.change_amount) or frappe.utils.flt(source.base_change_amount)
-                        or frappe.utils.flt(source.rounding_adjustment) or frappe.utils.flt(source.base_rounding_adjustment)
-                        or frappe.utils.flt(source.write_off_amount) or frappe.utils.flt(source.base_write_off_amount)
-                        or source_total <= 0 or frappe.utils.flt(source.rounded_total or source_total) != source_total
-                        or len(source_payments) != 1 or source_payments[0].type != "Cash"
-                        or source_payments[0].mode_of_payment != "Cash KHR"
-                        or source_payments[0].account != cash.name
-                        or frappe.utils.flt(source_payments[0].amount) != source_total
-                        or frappe.utils.flt(source_payments[0].base_amount, 2) != frappe.utils.flt(source_total * conversion, 2)
-                        or len(source.items) != len(source_rows[ref])):
-                    frappe.throw("BCN KHR rounding: source POS Invoice is not an eligible full cash payment: " + ref)
+                # Keep each eligibility check, but expose the exact differing
+                # fields to make a failed background job actionable.
+                checks = [
+                    ("docstatus", source.docstatus, 1),
+                    ("consolidated_invoice", source.get("consolidated_invoice") or "", ""),
+                    ("company", source.company, doc.company),
+                    ("customer", source.customer, doc.customer),
+                    ("pos_profile", source.pos_profile, doc.pos_profile),
+                    ("currency", source.currency, "KHR"),
+                    ("debit_to", source.debit_to, doc.debit_to),
+                    ("conversion_rate", frappe.utils.flt(source.conversion_rate), conversion),
+                    ("is_return", frappe.utils.cint(source.is_return), 0),
+                    ("tax_count", len(source.taxes), 0),
+                    ("discount_amount", frappe.utils.flt(source.discount_amount), 0),
+                    ("loyalty_amount", frappe.utils.flt(source.loyalty_amount), 0),
+                    ("outstanding_amount", frappe.utils.flt(source.outstanding_amount), 0),
+                    ("change_amount", frappe.utils.flt(source.change_amount), 0),
+                    ("base_change_amount", frappe.utils.flt(source.base_change_amount), 0),
+                    ("rounding_adjustment", frappe.utils.flt(source.rounding_adjustment), 0),
+                    ("base_rounding_adjustment", frappe.utils.flt(source.base_rounding_adjustment), 0),
+                    ("write_off_amount", frappe.utils.flt(source.write_off_amount), 0),
+                    ("base_write_off_amount", frappe.utils.flt(source.base_write_off_amount), 0),
+                    ("positive_payable", source_total > 0, True),
+                    ("rounded_total", frappe.utils.flt(source.rounded_total or source_total), source_total),
+                    ("nonzero_payment_count", len(source_payments), 1),
+                    ("source_item_count", len(source.items), len(source_rows[ref])),
+                ]
+                if len(source_payments) == 1:
+                    payment = source_payments[0]
+                    checks.extend([
+                        ("payment.type", payment.type, "Cash"),
+                        ("payment.mode_of_payment", payment.mode_of_payment, "Cash KHR"),
+                        ("payment.account", payment.account, cash.name),
+                        ("payment.amount", frappe.utils.flt(payment.amount), source_total),
+                        ("payment.base_amount", frappe.utils.flt(payment.base_amount, 2), frappe.utils.flt(source_total * conversion, 2)),
+                    ])
+                mismatches = []
+                for field, actual, expected in checks:
+                    if actual != expected:
+                        mismatches.append({"field": field, "actual": actual, "expected": expected})
+                if mismatches:
+                    frappe.throw("BCN KHR rounding: source POS Invoice is not an eligible full cash payment: " + ref
+                        + " | " + json.dumps({"mismatches": mismatches, "source_native_payable": source_total,
+                            "source_base_grand_total": frappe.utils.flt(source.base_grand_total, 2),
+                            "source_base_paid_amount": frappe.utils.flt(source.base_paid_amount, 2),
+                            "merged_sales_invoice": doc.name}))
                 for original in source.items:
                     merged = source_rows[ref].get(original.name)
                     if (not merged or original.item_code != merged.item_code
