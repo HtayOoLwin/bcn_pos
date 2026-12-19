@@ -70,7 +70,30 @@ if legacy_snapshot:
         if not acc or acc.company != profile.company or acc.account_currency != currency or acc.root_type != "Asset" or acc.disabled or acc.is_group:
             frappe.throw("Invalid payment account: " + mode)
 
-if action == "open":
+# The physical Cash KHR mode is independent of the Company USD ledger.
+# Do not guess currency from a mode label without validating its account.
+company_currency = frappe.db.get_value("Company", profile.company, "default_currency")
+native_khr_account = None
+if company_currency == "USD" and profile.currency == "USD" and "Cash KHR" in configured:
+    khr_mode = frappe.get_doc("Mode of Payment", "Cash KHR")
+    khr_accounts = [row.default_account for row in khr_mode.accounts if row.company == profile.company]
+    if khr_mode.enabled and khr_mode.type == "Cash" and len(khr_accounts) == 1:
+        khr_account = frappe.db.get_value("Account", khr_accounts[0], ["company", "account_currency", "root_type", "is_group", "disabled"], as_dict=True)
+        if khr_account and khr_account.company == profile.company and khr_account.account_currency == "KHR" and khr_account.root_type == "Asset" and not khr_account.is_group and not khr_account.disabled:
+            native_khr_account = khr_accounts[0]
+
+if action == "opening_config":
+    if company_currency != profile.currency:
+        frappe.throw("Opening requires POS Profile currency to match Company currency")
+    if company_currency == "USD" and "Cash KHR" in configured and not native_khr_account:
+        frappe.throw("Configure Cash KHR with an enabled KHR cash account")
+    opening_modes = []
+    for mode in configured:
+        if mode != clearing_mode and mode not in [row["mode_of_payment"] for row in opening_modes]:
+            opening_modes.append({"mode_of_payment": mode, "currency": "KHR" if mode == "Cash KHR" and native_khr_account else profile.currency})
+    frappe.response["message"] = {"status": "Ready", "native_cash_version": 2, "payments": opening_modes}
+
+elif action == "open":
     modes = []
     for row in profile.payments:
         if row.mode_of_payment != clearing_mode and row.mode_of_payment not in modes:
@@ -89,12 +112,34 @@ if action == "open":
         "posting_date": frappe.utils.today(),
         "period_start_date": frappe.utils.now_datetime()
     })
+    native_open = frappe.utils.cint(frappe.form_dict.get("native_cash_version")) == 2
+    if native_open and company_currency != profile.currency:
+        frappe.throw("Opening requires POS Profile currency to match Company currency")
+    if native_open and company_currency == "USD" and "Cash KHR" in modes and not native_khr_account:
+        frappe.throw("Configure Cash KHR with an enabled KHR cash account")
     for mode in modes:
         if not isinstance(amounts.get(mode), (int, float)) or isinstance(amounts.get(mode), bool):
             frappe.throw("Invalid opening amount")
         value = frappe.utils.flt(amounts.get(mode))
         if not (0 <= value <= 1000000000000) or amounts.get(mode) is None:
             frappe.throw("Invalid opening amount")
+        if native_open:
+            digits = 0 if (mode == "Cash KHR" and native_khr_account) or profile.currency == "KHR" else 2
+            if value != frappe.utils.flt(value, digits):
+                frappe.throw("Invalid counted currency precision: " + mode)
+            if mode == "Cash KHR" and native_khr_account and value:
+                if not frappe.get_meta("POS Opening Entry").get_field("custom_bcn_native_cash_snapshot"):
+                    frappe.throw("Install custom_bcn_native_cash_snapshot (Long Text) on POS Opening Entry for nonzero KHR opening cash")
+                if not frappe.get_meta("POS Closing Entry").get_field("custom_bcn_native_cash_snapshot"):
+                    frappe.throw("Install custom_bcn_native_cash_snapshot (Long Text) on POS Closing Entry for nonzero KHR opening cash")
+                opening_rate = frappe.utils.flt(frappe.call("erpnext.setup.utils.get_exchange_rate",
+                    from_currency="USD", to_currency="KHR", transaction_date=opening.posting_date, args="for_selling"))
+                if not opening_rate > 0:
+                    frappe.throw("Valid USD/KHR opening exchange rate required")
+                base_value = frappe.utils.flt(value / opening_rate, 2)
+                opening.custom_bcn_native_cash_snapshot = json.dumps({"version": 1, "account": native_khr_account,
+                    "currency": "KHR", "native_opening": value, "base_opening": base_value, "usd_to_khr": opening_rate})
+                value = base_value
         opening.append("balance_details", {"mode_of_payment": mode, "opening_amount": value})
     opening.insert()
     opening.submit()
@@ -221,6 +266,32 @@ elif action in ("summary", "close", "status"):
             for row in profile.payments:
                 if row.mode_of_payment != clearing_mode and row.mode_of_payment not in balances:
                     balances[row.mode_of_payment] = {"opening_amount": 0, "expected_amount": 0}
+            # Base balances are retained for ERPNext. Native cash is summed from
+            # the original invoice tender amounts, never derived from rounded USD.
+            native_khr = None
+            native_cash_note = ""
+            if native_khr_account and "Cash KHR" in balances:
+                base_opening = frappe.utils.flt(balances["Cash KHR"]["opening_amount"], 2)
+                native_snapshot = opening.get("custom_bcn_native_cash_snapshot")
+                if native_snapshot:
+                    opened_native = json.loads(native_snapshot)
+                    native_opening = frappe.utils.flt(opened_native.get("native_opening"))
+                    opening_rate = frappe.utils.flt(opened_native.get("usd_to_khr"))
+                    if (opened_native.get("version") != 1 or opened_native.get("account") != native_khr_account
+                            or opened_native.get("currency") != "KHR" or not opening_rate > 0
+                            or native_opening < 0 or native_opening != frappe.utils.flt(native_opening, 0)
+                            or frappe.utils.flt(opened_native.get("base_opening"), 2) != base_opening
+                            or frappe.utils.flt(native_opening / opening_rate, 2) != base_opening):
+                        frappe.throw("Opening native KHR cash snapshot does not match recorded opening balance")
+                    native_khr = {"opening_amount": native_opening, "expected_amount": native_opening}
+                elif not base_opening:
+                    native_khr = {"opening_amount": 0, "expected_amount": 0}
+                else:
+                    native_cash_note = "Legacy nonzero Cash KHR opening was stored in USD; exact native opening was not recorded. This shift retains USD counting."
+            elif opening.get("custom_bcn_native_cash_snapshot"):
+                frappe.throw("Opening native KHR cash account mapping changed")
+            elif company_currency == "USD" and "Cash KHR" in balances:
+                native_cash_note = "Cash KHR is not mapped to an enabled native KHR cash account; USD counting retained."
             refs = []
             tax_totals = {}
             groups = {}
@@ -329,6 +400,11 @@ elif action in ("summary", "close", "status"):
                     if payment.idx == change_index:
                         native_amount = native_amount - change
                         base_amount = base_amount - frappe.utils.flt(invoice.base_change_amount)
+                    if native_khr is not None and mode == "Cash KHR" and (native_amount or base_amount):
+                        if (invoice.currency != "KHR" or payment.account != native_khr_account
+                                or payment.type != "Cash" or native_amount != frappe.utils.flt(native_amount, 0)):
+                            frappe.throw("Cash KHR native amount/account differs: " + invoice.name)
+                        native_khr["expected_amount"] = native_khr["expected_amount"] + native_amount
                     balances[mode]["expected_amount"] = balances[mode]["expected_amount"] + base_amount
                     if doctype == "POS Invoice":
                         key = mode + "|" + (payment.account or "")
@@ -427,14 +503,20 @@ elif action in ("summary", "close", "status"):
             closing.total_taxes_and_charges = frappe.utils.flt(closing.total_taxes_and_charges, 2)
         if opening.get("custom_bcn_cash_snapshot"):
             consolidation_rounding = []
+            native_khr = None
+            native_cash_note = ""
         rows = []
         for mode in sorted(balances.keys()):
             row = balances[mode]
+            physical = native_khr if mode == "Cash KHR" and native_khr is not None else row
+            display_currency = "KHR" if mode == "Cash KHR" and native_khr is not None else (mode[-3:] if opening.get("custom_bcn_cash_snapshot") else profile.currency)
             rows.append({
                 "mode_of_payment": mode,
-                "opening_amount": row["opening_amount"],
-                "expected_amount": row["expected_amount"],
-                "currency": mode[-3:] if opening.get("custom_bcn_cash_snapshot") else profile.currency
+                "opening_amount": physical["opening_amount"],
+                "expected_amount": physical["expected_amount"],
+                "currency": display_currency,
+                "base_opening_amount": row["opening_amount"] if not opening.get("custom_bcn_cash_snapshot") else None,
+                "base_expected_amount": row["expected_amount"] if not opening.get("custom_bcn_cash_snapshot") else None
             })
         snapshot = json.dumps({"invoices": sorted(refs), "payments": rows, "grand_total": closing.grand_total, "consolidation_rounding": consolidation_rounding})
         if action == "summary":
@@ -443,7 +525,8 @@ elif action in ("summary", "close", "status"):
                 "status": "Ready",
                 "opening_entry": opening.name,
                 "currency": profile.currency,
-                "native_cash": bool(opening.get("custom_bcn_cash_snapshot")),
+                "native_cash": bool(opening.get("custom_bcn_cash_snapshot")) or native_khr is not None,
+                "native_cash_note": native_cash_note,
                 "invoice_count": len(refs),
                 "grand_total": closing.grand_total,
                 "payments": rows,
@@ -477,6 +560,12 @@ elif action in ("summary", "close", "status"):
                     opening_amount = frappe.utils.flt(opening_amount / divisor, 2)
                     expected_amount = frappe.utils.flt(expected_amount / divisor, 2)
                     value = frappe.utils.flt(value / divisor, 2)
+                elif mode == "Cash KHR" and native_khr is not None:
+                    # Actual native cash must match exactly. Its historical base
+                    # value already includes any verified consolidation rounding.
+                    opening_amount = row["base_opening_amount"]
+                    expected_amount = row["base_expected_amount"]
+                    value = expected_amount
                 closing.append("payment_reconciliation", {
                     "mode_of_payment": mode,
                     "opening_amount": opening_amount,
@@ -488,6 +577,11 @@ elif action in ("summary", "close", "status"):
                 closing.custom_bcn_cash_snapshot = json.dumps({"version": 1, "opening_entry": opening.name,
                     "usd_to_khr": rate, "accounts": accounts, "rows": rows, "counted_native": amounts,
                     "invoice_refs": sorted(refs)})
+            elif native_khr is not None and frappe.get_meta("POS Closing Entry").get_field("custom_bcn_native_cash_snapshot"):
+                closing.custom_bcn_native_cash_snapshot = json.dumps({"version": 1, "opening_entry": opening.name,
+                    "account": native_khr_account, "currency": "KHR", "native_opening": native_khr["opening_amount"],
+                    "native_expected": native_khr["expected_amount"], "native_counted": amounts["Cash KHR"],
+                    "base_opening": balances["Cash KHR"]["opening_amount"], "base_expected": balances["Cash KHR"]["expected_amount"]})
             closing.insert()
             closing.submit()
             frappe.response["message"] = {
