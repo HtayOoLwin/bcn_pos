@@ -125,6 +125,14 @@ class _ShiftDialogState extends State<ShiftDialog> {
 
   String _describe(Object error) => error is FormatException ? error.message : error.toString();
 
+  String? _closingFailure(Map<String, dynamic> result) {
+    if (result['status'] != 'Failed') return null;
+    final message = result['error_message']?.toString().trim();
+    return message == null || message.isEmpty
+        ? 'ERPNext reported a failed consolidation. Open the POS Closing Entry and check its Error field.'
+        : message;
+  }
+
   bool _closed(Map<String, dynamic> result) =>
       result['status'] == 'Submitted' && result['opening_status'] == 'Closed';
 
@@ -142,6 +150,7 @@ class _ShiftDialogState extends State<ShiftDialog> {
         setState(() {
           _status = result['status']?.toString() ?? 'Unknown';
           _closingName = result['name']?.toString();
+          _error = _closingFailure(result);
           _uncertain = true;
         });
         return;
@@ -235,6 +244,7 @@ class _ShiftDialogState extends State<ShiftDialog> {
       setState(() {
         _status = result['status']?.toString() ?? 'Unknown';
         _closingName = result['name']?.toString();
+        _error = _closingFailure(result);
         _uncertain = true;
       });
     } catch (error) {
@@ -499,7 +509,7 @@ class _ShiftDialogState extends State<ShiftDialog> {
           Text(title, style: TextStyle(color: color, fontWeight: FontWeight.bold)),
           for (final message in messages)
             Padding(padding: const EdgeInsets.only(top: 4),
-              child: Text(message, style: const TextStyle(fontSize: 12))),
+              child: SelectableText(message, style: const TextStyle(fontSize: 12))),
         ])),
       ]),
     );
