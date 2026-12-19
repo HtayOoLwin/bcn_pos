@@ -1,4 +1,4 @@
-# BCN preserve consolidated POS free items v1
+# BCN preserve consolidated POS free items v2
 # Server Script name: BCN Preserve Consolidated POS Free Items
 # Script Type: DocType Event / Reference DocType: Sales Invoice / Event: Before Validate
 # Restore only an already submitted, zero-value, non-serialized promotional row
@@ -84,3 +84,12 @@ if (doc.get("is_pos") and doc.get("is_consolidated") and doc.currency == "KHR"
                     "price_list_rate": 0, "base_price_list_rate": 0})
                 restored = doc.append("items", row_data)
                 source_refs[ref][original.name] = restored
+    # ERPNext v15 set_missing_item_details removes free rows when an
+    # already saved invoice ignores pricing rules and carries old rule IDs.
+    # The merge has already copied the submitted net amounts. Clear executable
+    # rule references on the consolidated document only (both paid/free rows),
+    # leaving the original POS Invoice and is_free_item markers intact.
+    # This also prevents retired rules from resetting the finalized selling rate.
+    for item in doc.items:
+        item.pricing_rules = ""
+    doc.set("pricing_rules", [])
