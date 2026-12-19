@@ -539,6 +539,7 @@ class _ShiftDialogState extends State<ShiftDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final rounding = _summary?['consolidation_rounding'];
     final screen = MediaQuery.sizeOf(context);
     final width = (screen.width - 40).clamp(280.0, widget.opening ? 470.0 : 900.0).toDouble();
     return PopScope(
@@ -574,6 +575,13 @@ class _ShiftDialogState extends State<ShiftDialog> {
                 if (_summary != null) ...[
                   _summaryStrip(),
                   const SizedBox(height: 8),
+                  if (rounding is List && rounding.isNotEmpty) ...[
+                    _notice('Verified USD consolidation rounding', [
+                      for (final row in rounding.whereType<Map>())
+                        '${row['customer']}: USD ${row['recorded_base_total']} → ${row['consolidated_base_total']} (difference ${row['difference_base']}). Native KHR cash unchanged.',
+                    ], success: true),
+                    const SizedBox(height: 8),
+                  ],
                 ],
                 if (widget.opening || _summary != null) ...[
                   Row(children: [
