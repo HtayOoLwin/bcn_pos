@@ -34,11 +34,11 @@ Previously prepared identical carts may be recalled by scanning the same
 items in the same order. A new unquoted cart, changed quantity, changed
 customer, unsupported tax/price condition or stale quote cannot be paid
 offline. Arbitrary new-cart offline pricing, offline launch/login, credit,
-bank/QR payments, local receipt printing, stock reservations, multi-device
+bank/QR payments, stock reservations, multi-device
 shift reconciliation and persisted quote preparation are future work.
 Paid queued sales are durable in SQLite; do not delete application data.
-Use a single device per user/profile for the pilot. No receipt is printed
-by the offline save; the ERPNext invoice is available after sync.
+Use a single device per user/profile for the pilot. A local receipt can be
+printed after the durable offline save; the ERPNext invoice is available after sync.
 
 ## Offline Hold / Recall
 - F4 saves the unpaid cart locally, even if the exact total is not verified.
@@ -80,5 +80,38 @@ items, alternate UOM, ambiguous prices or midpoint rounding need an exact
 server quote. Unprepared customers cannot authorize offline payment. A
 configuration/price change on reconnect can leave an offline sale pending
 review rather than silently changing the received cash or invoice. Offline
-login/restart without preparation, local printing and noncash payments remain
+login/restart without preparation and noncash payments remain
 outside this phase. No stock reservation is made offline.
+
+
+## Local offline receipt
+- No new ERPNext API or server print format is required. The app renders a
+  local PDF from the persisted payment snapshot using Flutter text shaping.
+  It uses the existing USB/paired Bluetooth queue or direct LAN Wi-Fi printer.
+- Select 58/80 mm, printer and Auto Print in Printer Settings. After saving
+  offline cash, auto print sends the local receipt if enabled. If disabled,
+  press F10. Print failure does not reverse or repeat payment.
+- F10 reprints the most recent receipt; after restarting and reopening the
+  current shift, the latest local receipt can be restored from SQLite.
+  Pending Sales also has a reprint button for each saved sale, including
+  old sales without item names (item codes are shown instead).
+- Receipts use the original snapshot quantities, rates, free-item rows,
+  amounts, tax/discount, currency, actual tender and change. They are labeled
+  local payment records, not ERPNext invoices, and use the full request UUID.
+  Manual reprints are labeled COPY. Sync does not auto-print a duplicate.
+- Receipt design is local, not a downloaded ERPNext print format. Khmer and
+  other complex-script rendering depends on installed system fonts.
+  USB/Bluetooth paper cutting is controlled by the OS driver; direct Wi-Fi
+  uses the existing cutter setting. A LAN printer needs local connectivity
+  even when the Internet is unavailable.
+
+### Offline receipt test
+1. Test the printer in Printer Settings, enable Auto Print, open a shift.
+2. Prepare USD and KHR prices. Enable Offline Test mode, scan items and pay
+   using cash; verify the printed item rates and currency from Item Price
+   and the tender/change. Test a free-item cart if pricing supports it.
+3. Repeat with Auto Print off, then use F10. Try with the printer disconnected;
+  the sale must stay paid and pending; reconnect and use Reprint.
+4. Print an older Pending Sale, including after reconnect, without collecting
+   cash again. Sync all sales and verify no second print is sent automatically.
+5. Test a long receipt and Khmer item names on the actual thermal printer.

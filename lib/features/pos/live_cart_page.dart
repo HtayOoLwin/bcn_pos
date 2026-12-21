@@ -21,6 +21,7 @@ import 'shift_dialog.dart';
 import 'live_payment_dialog.dart';
 import 'live_payment_service.dart';
 import 'offline_checkout_service.dart';
+import 'offline_receipt.dart';
 import 'offline_price_book.dart';
 import 'offline_data_dialog.dart';
 import 'offline_sync_progress.dart';
@@ -1721,10 +1722,25 @@ class _LiveCartPageState extends State<LiveCartPage> {
   Future<void> _refreshOfflineQueue() async {
     try {
       final rows = await _offlineCheckout.store.pending();
+      // Restore F10 for the latest local receipt in this shift, including
+      // synced sales. Never auto-print it again on startup or reconnect.
+      Map<String, dynamic>? latest;
+      if (_lastReceipt == null) {
+        try {
+          final row = await _offlineCheckout.store.latestForShift();
+          if (row != null) {
+            latest = _localReceipt(Map<String, dynamic>.from(
+                jsonDecode(row['payload'] as String) as Map));
+          }
+        } catch (error) {
+          debugPrint('Restore local receipt: $error');
+        }
+      }
       if (mounted) {
         setState(() {
           _offlineRows = rows;
           _offlineQueueReady = true;
+          _lastReceipt ??= latest;
         });
       }
     } catch (error) {
@@ -1792,9 +1808,14 @@ class _LiveCartPageState extends State<LiveCartPage> {
             for (final row in _offlineRows) ListTile(
               title: Text('${row['request_id']}'),
               subtitle: Text('${row['status']} · ${row['created_at']}\n${row['last_error'] ?? ''}'),
-              trailing: IconButton(tooltip: 'Copy saved sale details',
-                onPressed: () => _copyOfflineSaleDetails(row),
-                icon: const Icon(Icons.copy)),
+              trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                IconButton(tooltip: 'Reprint local receipt',
+                  onPressed: () => _reprintOfflineRow(row),
+                  icon: const Icon(Icons.print_outlined)),
+                IconButton(tooltip: 'Copy saved sale details',
+                  onPressed: () => _copyOfflineSaleDetails(row),
+                  icon: const Icon(Icons.copy)),
+              ]),
             ),
           ])),
       actions: [
@@ -1843,8 +1864,15 @@ class _LiveCartPageState extends State<LiveCartPage> {
       if (_connectionStatus != 'Offline' && _connectionStatus != 'Online') {
         throw const FormatException('Session unavailable. Do not accept cash.');
       }
-      final payload = _offlineCheckout.payload(id: id, quote: quote,
+      var payload = _offlineCheckout.payload(id: id, quote: quote,
         customer: customer, items: items, tender: tender);
+      // Only descriptive labels are added; payment amounts remain those of
+      // the verified snapshot. This metadata stays on this device.
+      payload['local_receipt'] = {
+        'company': widget.setup.company,
+        'customer_name': _customer.name,
+        'item_names': {for (final line in _cart) line.item.code: line.item.name},
+      };
       try {
         await _offlineCheckout.store.enqueue(payload);
       } catch (_) {
@@ -1852,16 +1880,20 @@ class _LiveCartPageState extends State<LiveCartPage> {
         // Do not offer a new payment until this request is verified.
         try {
           final rows = await _offlineCheckout.store.pending();
-          if (!rows.any((row) => row['request_id'] == id)) rethrow;
+          final saved = rows.where((row) => row['request_id'] == id);
+          if (saved.length != 1) rethrow;
+          payload = Map<String, dynamic>.from(
+              jsonDecode(saved.single['payload'] as String) as Map);
         } catch (_) {
           if (mounted) setState(() => _offlineSaveUncertain = true);
           throw const FormatException('Local payment save uncertain. Do not collect cash again; contact administrator.');
         }
       }
       if (!mounted) return;
+      final receipt = _localReceipt(payload);
       setState(() {
         _cart.clear(); _selected = -1; _page = 0;
-        _query.clear(); _clearSuggestions(); _lastReceipt = null;
+        _query.clear(); _clearSuggestions(); _lastReceipt = receipt;
         _offlineAutoAttempted = false;
       });
       _schedulePreview();
@@ -1877,12 +1909,21 @@ class _LiveCartPageState extends State<LiveCartPage> {
       }
       await _refreshOfflineQueue();
       if (!mounted) return;
+      _recalledId = null;
+      // Print only after the durable save and cart reset. A failed printer
+      // must never convert an accepted payment into a payment failure.
+      final firstPrint = _autoPrintReceipt(receipt);
       await showDialog<void>(context: context, barrierDismissible: false, builder: (context) =>
         AlertDialog(title: const Text('Offline payment saved'),
-          content: Text('Cash received · ${_money(quote.total, quote.currency)}\n'
-              'Pending ERPNext sync\nRequest: $id\nNo ERPNext invoice or receipt printed yet.'),
+          content: Text('Amount paid · ${_money(quote.total, quote.currency)}\n'
+              'Pending ERPNext sync\nRequest: $id\n'
+              'Local receipt available. Use F10 to reprint.'),
           actions: [FilledButton(onPressed: () => Navigator.pop(context),
             child: const Text('OK'))]));
+      final failure = await firstPrint;
+      if (failure != null && mounted) {
+        await _printWithRetry({...receipt, 'copy': true}, initialFailure: failure);
+      }
     } catch (error) {
       if (mounted) _showSearchError(LivePaymentService.describe(error));
     } finally {
@@ -1964,10 +2005,41 @@ class _LiveCartPageState extends State<LiveCartPage> {
     }
   }
 
+  Map<String, dynamic> _localReceipt(Map<String, dynamic> payload) => {
+    'name': payload['request_id'],
+    'offline_payload': payload,
+  };
+
+  Future<void> _reprintOfflineRow(Map<String, dynamic> row) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final payload = Map<String, dynamic>.from(
+          jsonDecode(row['payload'] as String) as Map);
+      if (payload['request_id'] != row['request_id']) {
+        throw const FormatException('Saved receipt identity differs.');
+      }
+      await _printWithRetry({..._localReceipt(payload), 'copy': true});
+    } catch (error) {
+      if (mounted) _showSearchError('Receipt unavailable: $error');
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+        _restoreScanFocus();
+      }
+    }
+  }
+
   Future<String?> _attemptReceiptPrint(Map<String, dynamic> receipt) async {
     try {
       debugPrint('POS receipt: printing ${receipt['name']} format=${receipt['print_format']}');
-      if (await _paymentService.printReceipt(receipt)) return null;
+      final payload = receipt['offline_payload'];
+      final accepted = payload is Map
+          ? await OfflineReceipt(Map<String, dynamic>.from(payload),
+              company: widget.setup.company, copy: receipt['copy'] == true)
+              .print(await ReceiptPrinterSettings.load())
+          : await _paymentService.printReceipt(receipt);
+      if (accepted) return null;
       return 'Printer did not accept the print job.';
     } catch (error) {
       debugPrint('POS receipt print: $error');
@@ -1991,7 +2063,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
     if (_busy || receipt == null) return;
     setState(() => _busy = true);
     try {
-      await _printWithRetry(receipt);
+      await _printWithRetry({...receipt, 'copy': true});
     } finally {
       if (mounted) {
         setState(() => _busy = false);

@@ -59,9 +59,11 @@ class OfflineCheckoutService {
 
   Future<Map<String, dynamic>> _request(
       Map<String, dynamic> payload, String action) async {
+    final serverPayload = Map<String, dynamic>.from(payload)
+      ..remove('local_receipt');
     final response = await session.client.post<Map<String, dynamic>>(
       'api/method/bcn_pos_sync_offline_sales',
-      data: {...payload, 'action': action},
+      data: {...serverPayload, 'action': action},
       options: Options(contentType: Headers.jsonContentType,
         sendTimeout: const Duration(seconds: 15),
         receiveTimeout: const Duration(seconds: 30)),

@@ -103,6 +103,21 @@ class OfflineSaleStore {
     }
   }
 
+  /// The most recent durable sale in the current shift, even after sync.
+  Future<Map<String, dynamic>?> latestForShift() async {
+    final opening = setup.openingEntry;
+    if (opening == null) return null;
+    final db = await _open();
+    try {
+      final rows = db.select(
+        'SELECT request_id,payload,status FROM offline_sales WHERE scope=? AND opening_entry=? ORDER BY created_at DESC,request_id DESC LIMIT 1',
+        [_scope, opening]);
+      return rows.isEmpty ? null : Map<String, dynamic>.from(rows.single);
+    } finally {
+      db.close();
+    }
+  }
+
   Future<void> markSynced(String id, String invoice) async {
     if (invoice.trim().isEmpty) {
       throw const FormatException('Missing verified ERPNext invoice number.');

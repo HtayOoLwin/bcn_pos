@@ -31,7 +31,7 @@ class ReceiptPrinterSettings {
 
 class ReceiptPrinterService {
   static Future<bool> printPdf(Uint8List bytes, String name,
-      ReceiptPrinterSettings settings) async {
+      ReceiptPrinterSettings settings, {bool preserveWidth = false}) async {
     // USB and paired Bluetooth printers use OS-installed printer queues.
     // An unconfigured workstation retains the existing print dialog.
     if (settings.type != 'Wi-Fi') {
@@ -85,9 +85,10 @@ class ReceiptPrinterService {
       }
       if (right < left || last < first) continue;
 
-      // Preserve a small safety margin around the detected content.
-      left = (left - 3).clamp(0, sourceWidth - 1).toInt();
-      right = (right + 3).clamp(0, sourceWidth - 1).toInt();
+      // Locally generated thermal pages already have the right width.
+      // Do not magnify a narrow last page or change its column alignment.
+      left = preserveWidth ? 0 : (left - 3).clamp(0, sourceWidth - 1).toInt();
+      right = preserveWidth ? sourceWidth - 1 : (right + 3).clamp(0, sourceWidth - 1).toInt();
       first = (first - 3).clamp(0, sourceHeight - 1).toInt();
       last = (last + 3).clamp(0, sourceHeight - 1).toInt();
       final cropWidth = right - left + 1;

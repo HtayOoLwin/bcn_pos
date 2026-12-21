@@ -1,0 +1,76 @@
+import 'dart:convert';
+
+import 'package:bcn_pos/features/pos/offline_receipt.dart';
+import 'package:bcn_pos/features/printer/printer_service.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+Map<String, dynamic> sale(String currency) {
+  final khr = currency == 'KHR';
+  final rate = khr ? 3100 : 1.25;
+  final total = rate * 2;
+  return {
+    'request_id': '0319640c-0124-47e7-8f2a-ad996862136d',
+    'pos_profile': 'Shop2',
+    'customer': 'Walk In $currency',
+    'posting_date': '2026-12-18',
+    'posting_time': '13:43:18',
+    'expected_currency': currency,
+    'expected_total': total.toString(),
+    'expected_rate': '4100',
+    'expected_snapshot': jsonEncode({
+      'subtotal': total, 'discount': 0, 'grand_total': total, 'payable': total,
+      'items': [
+        {'item_code': 'A', 'qty': 2, 'uom': 'Nos', 'rate': rate, 'amount': total},
+        {'item_code': 'A', 'qty': 1, 'uom': 'Nos', 'rate': 0, 'amount': 0},
+      ],
+      'taxes': [],
+    }),
+    'tenders': jsonEncode({'Cash $currency': total + (khr ? 800 : 0.5)}),
+    'change_currency': currency,
+    'change_amount': khr ? 800 : 0.5,
+    'local_receipt': {
+      'company': 'Super Duper',
+      'customer_name': 'Walk In $currency',
+      'item_names': {'A': 'Apple'},
+    },
+  };
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('KHR receipt preserves Item Price and prints free row and cash change', () {
+    final lines = OfflineReceipt(sale('KHR'), company: 'Fallback').receiptLines;
+    expect(lines, contains(equals(['2 Nos', '3,100', '6,200'])));
+    expect(lines, contains(equals(['Apple (A) - FREE'])));
+    expect(lines, contains(equals(['TOTAL KHR', '6,200'])));
+    expect(lines, contains(equals(['Received (Cash KHR)', '7,000'])));
+    expect(lines, contains(equals(['Change KHR', '800'])));
+  });
+
+  test('USD receipt and older sale without display metadata', () {
+    final payload = sale('USD')..remove('local_receipt');
+    final lines = OfflineReceipt(payload, company: 'Fallback', copy: true)
+        .receiptLines;
+    expect(lines.first, ['Fallback']);
+    expect(lines, contains(equals(['OFFLINE CASH RECEIPT - COPY'])));
+    expect(lines, contains(equals(['A'])));
+    expect(lines, contains(equals(['TOTAL USD', '2.50'])));
+    expect(lines, contains(equals(['Change USD', '0.50'])));
+  });
+
+  test('inconsistent saved tender is rejected', () {
+    final payload = sale('KHR')..['change_amount'] = 1;
+    expect(() => OfflineReceipt(payload, company: 'Fallback').receiptLines,
+        throwsFormatException);
+  });
+
+  test('creates local PDF for both paper widths', () async {
+    for (final paper in [58, 80]) {
+      final receipt = OfflineReceipt(sale('KHR'), company: 'Fallback');
+      final pdf = await receipt.buildPdf(ReceiptPrinterSettings(paper: paper));
+      expect(ascii.decode(pdf.take(5).toList()), '%PDF-');
+      expect(pdf.length, greaterThan(1000));
+    }
+  });
+}
