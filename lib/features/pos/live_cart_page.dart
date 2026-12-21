@@ -1652,10 +1652,12 @@ class _LiveCartPageState extends State<LiveCartPage> {
         }
       }
     } finally {
-      if (mounted) setState(() {
-        _pricingActive = null;
-        _pricingSyncing = false;
-      });
+      if (mounted) {
+        setState(() {
+          _pricingActive = null;
+          _pricingSyncing = false;
+        });
+      }
     }
   }
 
