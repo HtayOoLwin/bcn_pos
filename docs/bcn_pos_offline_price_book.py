@@ -4,35 +4,41 @@
 # Deliberately supports only unconditional stock-UOM rates and simple
 # exclusive On Net Total taxes. Complex transactions still need exact quotes.
 # Mixed cash feature is opt-in for updated clients and independently guarded.
+def mixed_cash_unavailable(mode_details, reason):
+    for mode in ("Cash USD", "Cash KHR"):
+        if mode in mode_details and not mode_details[mode].get("enabled"):
+            mode_details[mode]["reason"] = "Mixed cash unavailable: " + reason
+    return None
+
 def mixed_cash_config(profile, opening, invoice, mode_details):
     if frappe.utils.cint(frappe.form_dict.get("mixed_cash_version")) != 1:
-        return None
+        return mixed_cash_unavailable(mode_details, "Update the POS app (mixed cash version 1 required)")
     closing_script = frappe.db.get_value("Server Script", {"api_method": "bcn_pos_shift", "disabled": 0}, "script")
     if not closing_script or "BCN mixed cash v1" not in closing_script:
-        return None
+        return mixed_cash_unavailable(mode_details, "Update and enable the bcn_pos_shift API")
     if not frappe.get_meta("Company").get_field("custom_default_pos_clearing_account"):
-        return None
+        return mixed_cash_unavailable(mode_details, "Missing Company.custom_default_pos_clearing_account")
     if not frappe.get_meta("POS Closing Entry").get_field("custom_bcn_cash_snapshot"):
-        return None
+        return mixed_cash_unavailable(mode_details, "Missing POS Closing Entry.custom_bcn_cash_snapshot")
     for guard in ("BCN POS Clearing Invoice Submit Guard", "BCN POS Clearing Invoice Cancel Guard", "BCN POS Clearing Journal Cancel Guard", "BCN POS Clearing Closing Guard"):
         script = frappe.db.get_value("Server Script", guard, ["disabled", "script"], as_dict=True)
         if not script or script.disabled or "BCN mixed cash v1" not in (script.script or ""):
-            return None
+            return mixed_cash_unavailable(mode_details, "Update and enable Server Script: " + guard)
     if not frappe.get_meta("POS Opening Entry").get_field("custom_bcn_native_cash_snapshot"):
-        return None
+        return mixed_cash_unavailable(mode_details, "Missing POS Opening Entry.custom_bcn_native_cash_snapshot")
     if not frappe.get_meta("POS Closing Entry").get_field("custom_bcn_native_cash_snapshot"):
-        return None
+        return mixed_cash_unavailable(mode_details, "Missing POS Closing Entry.custom_bcn_native_cash_snapshot")
     clearing = frappe.db.get_value("Company", profile.company, "custom_default_pos_clearing_account")
     accounts = {"BCN POS Clearing": clearing}
     if not clearing:
-        return None
+        return mixed_cash_unavailable(mode_details, "Set the Company Default POS Clearing Account")
     configured = [row.mode_of_payment for row in profile.payments]
     for mode in ("Cash USD", "Cash KHR", "BCN POS Clearing"):
         if mode not in configured:
-            return None
+            return mixed_cash_unavailable(mode_details, "Add " + mode + " to the POS Profile payment methods")
         rows = [p for p in invoice.payments if p.mode_of_payment == mode]
         if len(rows) != 1:
-            return None
+            return mixed_cash_unavailable(mode_details, "Expected one invoice payment row for " + mode)
         payment = rows[0]
         account = frappe.db.get_value("Account", payment.account, ["company", "account_currency", "root_type", "account_type", "is_group", "disabled"], as_dict=True)
         mop = frappe.get_doc("Mode of Payment", mode)
@@ -42,29 +48,29 @@ def mixed_cash_config(profile, opening, invoice, mode_details):
         if (not account or account.company != profile.company or account.account_currency != expected_currency
                 or account.root_type != "Asset" or account.disabled or account.is_group or not mop.enabled
                 or mop.type != expected_type or payment.type != expected_type or mappings != [payment.account]):
-            return None
+            return mixed_cash_unavailable(mode_details, "Check " + mode + ": enabled Mode of Payment, company account, " + expected_currency + " currency, " + expected_type + " type and account mapping")
         if mode == "BCN POS Clearing":
             if payment.account != clearing or account.account_type not in ("", None, "Current Asset"):
-                return None
+                return mixed_cash_unavailable(mode_details, "BCN POS Clearing must map to the Company USD Current Asset clearing account")
         else:
             if account.account_type != "Cash":
-                return None
+                return mixed_cash_unavailable(mode_details, "Set Account Type to Cash for " + mode)
             accounts[mode] = payment.account
     if len(set(accounts.values())) != 3:
-        return None
+        return mixed_cash_unavailable(mode_details, "Cash USD, Cash KHR and BCN POS Clearing must use distinct accounts")
     native_rows = [row for row in opening.balance_details if row.mode_of_payment == "Cash KHR"]
     if len(native_rows) != 1 or (native_rows[0].opening_amount and not opening.get("custom_bcn_native_cash_snapshot")):
-        return None
+        return mixed_cash_unavailable(mode_details, "Close the old shift and open a new shift with a native KHR opening balance row/snapshot")
     if opening.get("custom_bcn_native_cash_snapshot"):
         native = json.loads(opening.custom_bcn_native_cash_snapshot)
         if native.get("account") != accounts["Cash KHR"] or native.get("version") != 1:
-            return None
+            return mixed_cash_unavailable(mode_details, "Open a new shift with the current Cash KHR account and native cash snapshot version 1")
     try:
         probe = frappe.get_doc({"doctype": "Journal Entry", "company": profile.company})
         probe.check_permission("create")
         probe.check_permission("submit")
     except Exception:
-        return None
+        return mixed_cash_unavailable(mode_details, "Cashier needs Journal Entry Create and Submit permission")
     for mode in ("Cash USD", "Cash KHR"):
         mode_details[mode].update({"enabled": True, "reason": "", "mixed_cash": True,
             "clearing_account": clearing, "account": accounts[mode], "type": "Cash",

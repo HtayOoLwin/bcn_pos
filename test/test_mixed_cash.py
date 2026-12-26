@@ -103,5 +103,67 @@ class ClosingGuardTest(unittest.TestCase):
         with self.assertRaises(Rejected):
             self.run_guard(bad)
 
+
+class MixedCashDiagnosticsTest(unittest.TestCase):
+    def config(self, script, *, version=1, missing_guard=False, no_permission=False):
+        tree = ast.parse((ROOT / "docs" / script).read_text(encoding="utf-8"))
+        functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+                     and node.name in ("mixed_cash_config", "mixed_cash_unavailable")]
+        modes = ("Cash USD", "Cash KHR", "BCN POS Clearing")
+        accounts = dict(zip(modes, ("USD Cash", "KHR Cash", "USD Clearing")))
+        def get_value(doctype, name, field, **kwargs):
+            if doctype == "Server Script":
+                if isinstance(name, dict):
+                    return "BCN mixed cash v1"
+                if missing_guard and name == "BCN POS Clearing Invoice Submit Guard":
+                    return None
+                return Row(disabled=0, script="BCN mixed cash v1")
+            if doctype == "Company":
+                return "USD Clearing"
+            return Row(company="Test Co", account_currency="KHR" if name == "KHR Cash" else "USD",
+                       root_type="Asset", account_type="Current Asset" if name == "USD Clearing" else "Cash",
+                       is_group=0, disabled=0)
+        def check_permission(action):
+            if no_permission and action == "submit":
+                raise Rejected("Not permitted")
+        def get_doc(doctype, name=None):
+            if isinstance(doctype, dict):
+                return Row(check_permission=check_permission)
+            return Row(enabled=1, type="General" if name == "BCN POS Clearing" else "Cash",
+                       accounts=[Row(company="Test Co", default_account=accounts[name])])
+        frappe = Row(utils=Row(cint=int), form_dict={"mixed_cash_version": version},
+                     db=Row(get_value=get_value), get_meta=lambda dt: Row(get_field=lambda field: True),
+                     get_doc=get_doc)
+        env = {"frappe": frappe, "json": json}
+        exec(compile(ast.Module(body=functions, type_ignores=[]), script, "exec"), env)
+        profile = Row(company="Test Co", payments=[Row(mode_of_payment=mode) for mode in modes])
+        invoice = Row(payments=[Row(mode_of_payment=mode, account=accounts[mode],
+                                      type="General" if mode == "BCN POS Clearing" else "Cash") for mode in modes])
+        opening = Row(balance_details=[Row(mode_of_payment="Cash KHR", opening_amount=0)])
+        details = {"Cash USD": {"enabled": True, "reason": ""},
+                   "Cash KHR": {"enabled": False, "reason": "Currency mismatch"}}
+        result = env["mixed_cash_config"](profile, opening, invoice, details)
+        return result, details
+
+    def test_reports_failed_checks_without_disabling_same_currency(self):
+        for script in ("bcn_pos_complete_payment.py", "bcn_pos_offline_price_book.py"):
+            for settings, message in (({"version": 0}, "Update the POS app"),
+                                      ({"missing_guard": True}, "Invoice Submit Guard"),
+                                      ({"no_permission": True}, "Journal Entry Create and Submit")):
+                with self.subTest(script=script, settings=settings):
+                    result, details = self.config(script, **settings)
+                    self.assertIsNone(result)
+                    self.assertTrue(details["Cash USD"]["enabled"])
+                    self.assertFalse(details["Cash KHR"]["enabled"])
+                    self.assertIn(message, details["Cash KHR"]["reason"])
+
+    def test_valid_config_enables_both_cash_modes(self):
+        for script in ("bcn_pos_complete_payment.py", "bcn_pos_offline_price_book.py"):
+            result, details = self.config(script)
+            self.assertEqual(result["BCN POS Clearing"], "USD Clearing")
+            self.assertTrue(details["Cash KHR"]["enabled"])
+            self.assertEqual(details["Cash KHR"]["reason"], "")
+            self.assertTrue(details["Cash USD"]["mixed_cash"])
+
 if __name__ == "__main__":
     unittest.main()
