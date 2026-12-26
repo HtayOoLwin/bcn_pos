@@ -1803,7 +1803,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
     await _refreshOfflineQueue();
     if (!mounted) return;
     await showDialog<void>(context: context, builder: (context) => AlertDialog(
-      title: const Text('Offline sales waiting'),
+      title: const Text('Offline Sales'),
       content: SizedBox(width: 600, child: _offlineRows.isEmpty
         ? Text(_offlineQueueReady ? 'No pending offline sales.' : 'Unable to verify local sales.')
         : ListView(shrinkWrap: true, children: [
@@ -2586,7 +2586,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
                     ? 'Offline data · ${_pricingProgress[_pricingActive]?.percentageLabel ?? 'Syncing'}'
                     : 'Offline Data')),
                 TextButton(onPressed: _busy || _offlineSyncing ? null : _showOfflineSales,
-                  child: Text(_offlineSyncing ? 'Syncing sales…' : !_offlineQueueReady ? 'Sales storage unavailable' : 'Pending sales (${_offlineRows.length})')),
+                  child: Text(_offlineSyncing ? 'Syncing sales…' : !_offlineQueueReady ? 'Sales storage unavailable' : 'Offline Sales (${_offlineRows.length})')),
                 TextButton(onPressed: _customerSyncing || _serverOffline ? null : () => _syncCustomers(force: true),
                   child: Text(_customerSyncing ? 'Syncing customers…' : _customerService.cacheReady ? 'Customers ready' : 'Sync customers')),
                 TextButton(onPressed: _syncing || _serverOffline ? null : () => _syncCatalog(force: true), child: const Text('Sync items')),
