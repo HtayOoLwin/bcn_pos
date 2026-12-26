@@ -13,12 +13,31 @@ class PosBootstrap {
     required this.customer,
     required this.payments,
     required this.openingEntry,
+    this.openingDate,
+    this.shiftCloseReason,
   });
 
   final String user, profile, company, warehouse, currency, priceList, customer;
   final Map<String, String> priceLists;
   final List<String> payments;
-  final String? openingEntry;
+  final String? openingEntry, openingDate, shiftCloseReason;
+  bool get requiresShiftClose => openingEntry != null && shiftCloseReason != null;
+
+  // Compare calendar dates, not elapsed hours. The site date is preferred;
+  // older bootstrap scripts already return period_start_date.
+  static String? closeReason({required String? openingDate,
+      required String? serverDate, required String? serverReason, required DateTime now}) {
+    if (serverReason != null && serverReason.trim().isNotEmpty) return serverReason;
+    if (openingDate == null) return null;
+    final start = DateTime.tryParse(openingDate);
+    final today = serverDate == null ? now : DateTime.tryParse(serverDate);
+    if (start == null || today == null) return null;
+    final startDay = DateTime(start.year, start.month, start.day);
+    final currentDay = DateTime(today.year, today.month, today.day);
+    return startDay.isBefore(currentDay)
+        ? "Previous day shift is still open. Close it before starting sales."
+        : null;
+  }
 
   static Future<PosBootstrapResult> load(AuthSession session, {String? profileName}) async {
     try {
@@ -75,7 +94,7 @@ class PosBootstrap {
         throw const FormatException('Configure payment methods in POS Profile.');
       }
       final opening = data['opening_entry'];
-      String? openingName;
+      String? openingName, openingDate;
       if (opening != null) {
         if (opening is! Map || opening['pos_profile'] != profile ||
             opening['company'] != company || opening['name'] is! String ||
@@ -83,6 +102,8 @@ class PosBootstrap {
           throw const FormatException('Invalid POS Opening Entry.');
         }
         openingName = opening['name'] as String;
+        final start = opening['period_start_date']?.toString();
+        if (start != null && start.length >= 10) openingDate = start.substring(0, 10);
       }
       final requiredOpening = data['requires_opening_entry'];
       if (requiredOpening != (openingName == null)) {
@@ -114,6 +135,13 @@ class PosBootstrap {
         customer: data['customer']?.toString() ?? '',
         payments: List.unmodifiable(payments),
         openingEntry: openingName,
+        openingDate: openingDate,
+        shiftCloseReason: openingName == null ? null : closeReason(
+          openingDate: openingDate,
+          serverDate: data['server_date']?.toString(),
+          serverReason: data['shift_close_reason']?.toString(),
+          now: DateTime.now(),
+        ),
       ));
     } on DioException catch (error) {
       final status = error.response?.statusCode;

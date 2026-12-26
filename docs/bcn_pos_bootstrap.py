@@ -47,6 +47,8 @@ if len(entries) > 1:
 
 selected = None
 opening = None
+shift_close_reason = None
+server_date = str(frappe.utils.today())
 
 if entries:
     opening = entries[0]
@@ -58,7 +60,15 @@ if entries:
         frappe.throw("Existing shift is not assigned to this user. Contact administrator.")
     if requested and requested != selected:
         frappe.throw("Close the existing POS shift before changing profile.")
-    if not requested and len(options) > 1:
+    if frappe.db.exists("POS Closing Entry", {"pos_opening_entry": opening.name, "docstatus": ["<", 2]}):
+        shift_close_reason = "Closing has already started. Complete or review the existing closing entry."
+    elif str(opening.period_start_date)[:10] < server_date:
+        shift_close_reason = "Previous day shift is still open. Close it before starting sales."
+    elif frappe.get_meta("POS Opening Entry").get_field("custom_bcn_cash_snapshot"):
+        legacy_snapshot = frappe.db.get_value("POS Opening Entry", opening.name, "custom_bcn_cash_snapshot")
+        if legacy_snapshot:
+            shift_close_reason = "Close the legacy clearing shift before using the current checkout."
+    if not requested and len(options) > 1 and not shift_close_reason:
         selected = None
 
 elif requested:
@@ -108,5 +118,7 @@ else:
         "customer": profile.customer,
         "payments": payments,
         "opening_entry": opening,
+        "server_date": server_date,
+        "shift_close_reason": shift_close_reason,
         "requires_opening_entry": not bool(opening)
     }

@@ -102,15 +102,23 @@ class _LoginPageState extends State<LoginPage> {
       final activeSession = session;
       final result = await PosBootstrap.load(activeSession);
       if (!mounted) return;
-      final setup = result.setup;
+      var setup = result.setup;
+      // A previous shift belongs to its active profile. Check it immediately,
+      // even when multiple profiles are assigned and the older API asks for selection.
+      if (setup == null && result.activeProfile != null) {
+        final active = await PosBootstrap.load(activeSession, profileName: result.activeProfile);
+        if (!mounted) return;
+        if (active.setup?.requiresShiftClose == true) setup = active.setup;
+      }
       if (setup == null) {
         _setProfileSelection(activeSession, result);
         keepSession = true;
         return;
       }
+      final selectedSetup = setup;
       final closed = await Navigator.of(context).push<bool>(
         MaterialPageRoute(
-          builder: (_) => PosWorkspace(session: activeSession, setup: setup),
+          builder: (_) => PosWorkspace(session: activeSession, setup: selectedSetup),
         ),
       );
       if (closed == true && mounted) {

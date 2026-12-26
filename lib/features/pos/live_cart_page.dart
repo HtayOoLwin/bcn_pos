@@ -78,7 +78,8 @@ Map<(String, String), Decimal> verifiedPreviewRates(List requested, List rows) =
     verifiedPreviewPricing(requested, rows).rates;
 
 class LiveCartPage extends StatefulWidget {
-  const LiveCartPage({super.key, required this.session, required this.setup});
+  const LiveCartPage({super.key, required this.session, required this.setup, this.onRequiredShiftClosed});
+  final Future<void> Function()? onRequiredShiftClosed;
   final AuthSession session;
   final PosBootstrap setup;
 
@@ -151,6 +152,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
     }
   }
   bool get _serverOffline => _connectionStatus == 'Offline';
+  bool get _closeRequired => widget.setup.requiresShiftClose;
 
   Future<void> _checkConnection() async {
     if (!mounted || _testOffline || _connectionProbe != null) return;
@@ -213,6 +215,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
         _offlineAutoAttempted = true;
         unawaited(_syncOfflineSales());
       }
+      if (_closeRequired) return;
       if (previous != 'Online' || (_pricingWanted.isNotEmpty && !_pricingSyncing)) {
         _queueOfflinePricing(includePresets: true);
       }
@@ -469,6 +472,14 @@ class _LiveCartPageState extends State<LiveCartPage> {
   void initState() {
     super.initState();
     widget.session.client.interceptors.add(_testNetworkGuard);
+    if (_closeRequired) {
+      _checkConnection();
+      _connectionTimer = Timer.periodic(const Duration(seconds: 10), (_) => _checkConnection());
+      _refreshPendingPayment();
+      unawaited(_refreshOfflineQueue());
+      _loadHeldSales();
+      return;
+    }
     unawaited(_syncCustomers());
     unawaited(_restoreInitialPrices());
     _checkConnection();
@@ -937,7 +948,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
   }
 
   void _restoreScanFocus() {
-    if (!mounted || _busy) return;
+    if (!mounted || _busy || _closeRequired) return;
     _focus.requestFocus();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && !_busy && ModalRoute.of(context)?.isCurrent == true) {
@@ -1833,7 +1844,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
   bool get _canPay => !_busy && !_paymentChecking && !_offlineSyncing &&
       !_offlineSaveUncertain &&
       (_connectionStatus == 'Online' && _hasPendingPayment ||
-       _offlineQueueReady && !_hasPendingPayment && _holdsReady && _cart.isNotEmpty &&
+       !_closeRequired && _offlineQueueReady && !_hasPendingPayment && _holdsReady && _cart.isNotEmpty &&
         _customer.code.trim().isNotEmpty && widget.setup.openingEntry != null &&
         widget.setup.payments.isNotEmpty &&
         (_serverOffline
@@ -2260,12 +2271,16 @@ class _LiveCartPageState extends State<LiveCartPage> {
         builder: (_) => ShiftDialog(session: widget.session, setup: widget.setup, opening: false),
       );
       if (mounted && closed == true) {
-        Navigator.of(context).pop(true);
+        if (_closeRequired && widget.onRequiredShiftClosed != null) {
+          await widget.onRequiredShiftClosed!();
+        } else {
+          Navigator.of(context).pop(true);
+        }
       }
     } finally {
       if (mounted) {
         setState(() => _busy = false);
-        _restoreScanFocus();
+        if (!_closeRequired) _restoreScanFocus();
       }
     }
   }
@@ -2526,8 +2541,55 @@ class _LiveCartPageState extends State<LiveCartPage> {
     ),
   );
 
+  Widget _requiredClosePage() {
+    final setup = widget.setup;
+    final ready = !_busy && !_offlineSyncing && !_paymentChecking && !_hasPendingPayment &&
+        !_offlineSaveUncertain && _offlineQueueReady && _offlineRows.isEmpty &&
+        _connectionStatus == 'Online';
+    return PopScope(
+      canPop: ready,
+      child: Scaffold(
+        appBar: AppBar(title: const Text('BCN POS'), automaticallyImplyLeading: false,
+          backgroundColor: blue, foregroundColor: Colors.white,
+          actions: [TextButton(onPressed: _busy ? null : _exit,
+            child: const Text('Sign Out', style: TextStyle(color: Colors.white)))]),
+        body: Center(child: SingleChildScrollView(padding: const EdgeInsets.all(24),
+          child: SizedBox(width: 460, child: Card(child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              const Icon(Icons.warning_amber_rounded, size: 48, color: Colors.orange),
+              const SizedBox(height: 12),
+              const Text('Close Shift Required', textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 8),
+              Text(setup.shiftCloseReason!, textAlign: TextAlign.center),
+              const SizedBox(height: 16),
+              Text('POS Profile: ${setup.profile}'),
+              Text('Opening Entry: ${setup.openingEntry}'),
+              if (setup.openingDate != null) Text('Opening Date: ${setup.openingDate}'),
+              _connectionIndicator(),
+              if (_paymentChecking || !_offlineQueueReady)
+                const Text('Checking saved payments and offline sales…'),
+              if (_hasPendingPayment)
+                OutlinedButton(onPressed: _canPay ? _openPayment : null, child: const Text('Resolve Pending Payment')),
+              if (_offlineRows.isNotEmpty)
+                OutlinedButton(onPressed: _busy || _offlineSyncing ? null : _showOfflineSales,
+                  child: Text('Offline Sales (${_offlineRows.length}) — Sync First')),
+              if (!_offlineQueueReady && !_busy)
+                TextButton(onPressed: _refreshOfflineQueue, child: const Text('Refresh Offline Sales')),
+              const SizedBox(height: 12),
+              FilledButton.icon(onPressed: ready ? _closeShift : null,
+                icon: const Icon(Icons.lock_outline), label: const Text('Close Shift')),
+            ]),
+          ))),
+        )),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (_closeRequired) return _requiredClosePage();
     final setup = widget.setup;
     final actions = <(String, VoidCallback?)>[
       ('F2 Search', _busy ? null : _search),

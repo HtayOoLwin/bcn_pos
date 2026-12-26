@@ -19,7 +19,25 @@ class PosWorkspace extends StatefulWidget {
 class _PosWorkspaceState extends State<PosWorkspace> {
   late PosBootstrap _setup = widget.setup;
   bool _busy = false;
+  bool _closedAwaitingRefresh = false;
   String? _error;
+
+  Future<void> _refreshAfterRequiredClose() async {
+    setState(() { _busy = true; _closedAwaitingRefresh = true; _error = null; });
+    try {
+      final result = await PosBootstrap.load(widget.session, profileName: _setup.profile);
+      if (!mounted) return;
+      final refreshed = result.setup;
+      if (refreshed == null || refreshed.openingEntry != null) {
+        throw const FormatException("Closing not yet verified. Refresh shift status.");
+      }
+      setState(() { _setup = refreshed; _closedAwaitingRefresh = false; });
+    } catch (error) {
+      if (mounted) setState(() => _error = error is FormatException ? error.message : error.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
 
   Future<void> _openShift() async {
     if (_busy) return;
@@ -29,10 +47,8 @@ class _PosWorkspaceState extends State<PosWorkspace> {
       if (!mounted) return;
       final refreshed = result.setup;
       if (refreshed == null) throw const FormatException('POS setup unavailable.');
-      if (refreshed.openingEntry != null) {
-        setState(() => _setup = refreshed);
-        return;
-      }
+      setState(() { _setup = refreshed; _closedAwaitingRefresh = false; });
+      if (refreshed.openingEntry != null) return;
       final opened = await showDialog<bool>(
         context: context,
         barrierDismissible: false,
@@ -54,8 +70,9 @@ class _PosWorkspaceState extends State<PosWorkspace> {
 
   @override
   Widget build(BuildContext context) {
-    if (_setup.openingEntry != null) {
-      return LiveCartPage(session: widget.session, setup: _setup);
+    if (_setup.openingEntry != null && !_closedAwaitingRefresh) {
+      return LiveCartPage(key: ValueKey(_setup.openingEntry), session: widget.session, setup: _setup,
+        onRequiredShiftClosed: _refreshAfterRequiredClose);
     }
     return PopScope(
       canPop: !_busy,
@@ -104,7 +121,8 @@ class _PosWorkspaceState extends State<PosWorkspace> {
               child: Column(mainAxisSize: MainAxisSize.min, children: [
                 const BcnLogo(size: 132),
                 const SizedBox(height: 10),
-                const Text('No Open Shift', style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold)),
+                Text(_closedAwaitingRefresh ? 'Verify Closing' : 'No Open Shift',
+                  style: const TextStyle(fontSize: 21, fontWeight: FontWeight.bold)),
                 const SizedBox(height: 3),
                 Text(_setup.profile, style: const TextStyle(color: muted, fontSize: 13)),
                 const SizedBox(height: 14),
@@ -116,11 +134,11 @@ class _PosWorkspaceState extends State<PosWorkspace> {
                   width: double.infinity,
                   height: 42,
                   child: FilledButton.icon(
-                    onPressed: _busy ? null : _openShift,
+                    onPressed: _busy ? null : (_closedAwaitingRefresh ? _refreshAfterRequiredClose : _openShift),
                     icon: _busy ? const SizedBox(width: 17, height: 17,
                       child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
                       : const Icon(Icons.login, size: 19),
-                    label: const Text('Open Shift'),
+                    label: Text(_closedAwaitingRefresh ? 'Refresh Shift' : 'Open Shift'),
                     style: FilledButton.styleFrom(backgroundColor: green, foregroundColor: Colors.white),
                   ),
                 ),
