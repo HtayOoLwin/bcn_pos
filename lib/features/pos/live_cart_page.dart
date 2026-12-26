@@ -21,6 +21,7 @@ import 'shift_dialog.dart';
 import 'live_payment_dialog.dart';
 import 'live_payment_service.dart';
 import 'offline_checkout_service.dart';
+import 'mixed_cash_tender.dart';
 import 'offline_receipt.dart';
 import 'offline_price_book.dart';
 import 'offline_data_dialog.dart';
@@ -1581,7 +1582,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
     final modeDetails = quote?.modeDetails ?? (rawDetails is Map
         ? Map<String, dynamic>.from(rawDetails) : <String, dynamic>{});
     checks.add(OfflineDataCheck('Cash mode & payment account · $currency',
-      modes.isEmpty ? 'No verified same-currency cash mode' : modes.map((mode) {
+      modes.isEmpty ? 'No verified cash payment mode' : modes.map((mode) {
         final info = modeDetails[mode];
         return '$mode · ${info is Map ? info['account'] ?? 'Missing account' : 'Missing account'}';
       }).join('\n'), modes.isEmpty ? missing : ready));
@@ -2148,6 +2149,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
           }).toList());
           final basePayload = <String, dynamic>{
             'request_id': requestId,
+            'mixed_cash_version': 1,
             'pos_profile': widget.setup.profile,
             'opening_entry': widget.setup.openingEntry,
             'customer': _customer.code,
@@ -2193,11 +2195,17 @@ class _LiveCartPageState extends State<LiveCartPage> {
           );
           if (!mounted || tender == null) return;
           previousTender = tender;
+          final nativeTenders = tender['tenders'] as Map;
+          final details = Map<String, dynamic>.from(modeDetails);
+          final mixed = nativeTenders.length > 1 || details[nativeTenders.keys.first]?['currency'] != currency;
+          final mixedAccounts = mixed ? MixedCashTender.accounts(details) : null;
+          if (mixed && mixedAccounts == null) throw const FormatException('Mixed cash configuration unavailable.');
           final payload = <String, dynamic>{
             ...basePayload,
             'expected_total': total.toString(),
             'expected_currency': currency,
             'expected_rate': rate.toString(),
+            if (mixed) 'expected_accounts': jsonEncode(mixedAccounts),
             'tenders': jsonEncode(tender['tenders']),
             'change_currency': tender['change_currency'],
             'change_amount': tender['change_amount'],

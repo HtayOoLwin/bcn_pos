@@ -59,6 +59,18 @@ void main() {
     expect(lines, contains(equals(['Change USD', '0.50'])));
   });
 
+  test('mixed payment prints both actual native tenders and native change', () {
+    final payload = sale('USD')
+      ..['tenders'] = jsonEncode({'Cash USD': 1.5, 'Cash KHR': 4500})
+      ..['expected_accounts'] = jsonEncode({'Cash USD': 'USD', 'Cash KHR': 'KHR', 'BCN POS Clearing': 'Clearing'})
+      ..['change_currency'] = 'KHR'
+      ..['change_amount'] = 400;
+    final lines = OfflineReceipt(payload, company: 'Fallback').receiptLines;
+    expect(lines, contains(equals(['Received (Cash USD)', '1.50'])));
+    expect(lines, contains(equals(['Received (Cash KHR)', '4,500'])));
+    expect(lines, contains(equals(['Change KHR', '400'])));
+  });
+
   test('inconsistent saved tender is rejected', () {
     final payload = sale('KHR')..['change_amount'] = 1;
     expect(() => OfflineReceipt(payload, company: 'Fallback').receiptLines,

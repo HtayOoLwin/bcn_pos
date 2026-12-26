@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:decimal/decimal.dart';
+import 'mixed_cash_tender.dart';
 import 'package:flutter/painting.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
@@ -39,24 +40,33 @@ class OfflineReceipt {
     final names = local['item_names'] is Map
         ? _map(local['item_names']) : <String, dynamic>{};
     final payable = _number(snapshot['payable']);
-    final received = tenders.length == 1
-        ? _number(tenders.values.single) : Decimal.zero;
     final change = _number(payload['change_amount']);
+    final changeCurrency = payload['change_currency']?.toString() ?? '';
+    final mixed = payload['expected_accounts'] != null;
     if ((currency != 'KHR' && currency != 'USD') ||
-        payable != _number(payload['expected_total']) ||
-        payload['change_currency'] != currency ||
-        payable <= Decimal.zero || tenders.length != 1 ||
-        received < payable || change != received - payable) {
+        payable != _number(payload['expected_total']) || payable <= Decimal.zero ||
+        tenders.isEmpty) {
       throw const FormatException('Stored receipt payment amounts do not match.');
     }
-    String money(Object? value) {
+    if (mixed) {
+      if (MixedCashTender.calculate(tenders, currency, payable,
+          _number(payload['expected_rate']), changeCurrency) != change) {
+        throw const FormatException('Stored mixed payment does not match.');
+      }
+    } else {
+      final received = tenders.length == 1 ? _number(tenders.values.single) : Decimal.zero;
+      if (changeCurrency != currency || tenders.length != 1 || received < payable || change != received - payable) {
+        throw const FormatException('Stored receipt payment amounts do not match.');
+      }
+    }
+    String money(Object? value, [String? unit]) {
       // Keep fractional tax/rate values if the stored snapshot has them,
       // rather than silently rounding them for display.
       final parts = _number(value).toString().split('.');
       final whole = parts.first.replaceAllMapped(
           RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ',');
       final fraction = (parts.length == 2 ? parts[1] : '')
-          .padRight(currency == 'USD' ? 2 : 0, '0');
+          .padRight((unit ?? currency) == 'USD' ? 2 : 0, '0');
       return fraction.isEmpty ? whole : '$whole.$fraction';
     }
     final rows = snapshot['items'];
@@ -104,8 +114,10 @@ class OfflineReceipt {
     }
     lines.addAll([
       ['TOTAL $currency', money(payable)],
-      ['Received (${tenders.keys.single})', money(received)],
-      ['Change $currency', money(change)],
+      for (final entry in tenders.entries)
+        ['Received (${entry.key})', money(entry.value, mixed ? entry.key.substring(entry.key.length - 3) : currency)],
+      ['Change $changeCurrency', money(change, changeCurrency)],
+      if (mixed) ['Rate USD/KHR', payload['expected_rate'].toString()],
       ['Thank you'],
     ]);
     return lines;

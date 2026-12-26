@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import '../../core/theme.dart';
 import 'live_exchange.dart';
+import 'mixed_cash_tender.dart';
 
 /// Collect tender amounts. The cart posts a validated payment after confirmation.
 class LivePaymentDialog extends StatefulWidget {
@@ -40,15 +41,21 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
   bool _cash(String mode) => widget.modeDetails[mode]?['type'] == 'Cash';
 
   late String _selectedMode = _inputs.keys.firstWhere(
-    (mode) => _enabled(mode) && _cash(mode),
+    (mode) => _enabled(mode) && _cash(mode) && _currency(mode) == widget.currency,
     orElse: () => _inputs.keys.firstWhere(_enabled, orElse: () => _inputs.keys.first),
   );
+  bool _split = false;
+  String? _changeCurrency;
+  bool get _mixedAvailable => MixedCashTender.accounts(widget.modeDetails) != null &&
+      _inputs.containsKey(MixedCashTender.usdMode) && _inputs.containsKey(MixedCashTender.khrMode);
   final _amountFocus = FocusNode();
   final _remark = TextEditingController();
 
   void _selectMode(String mode) {
     if (!_enabled(mode)) return;
     setState(() {
+      _split = false;
+      _changeCurrency = _currency(mode);
       _selectedMode = mode;
       for (final entry in _inputs.entries) {
         if (entry.key != mode) entry.value.clear();
@@ -93,10 +100,43 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
   Decimal? _convert(Decimal amount, String from, String to) =>
       from == to ? amount : widget.exchange?.convert(amount, from, to);
 
+  List<String> get _activeModes => _split
+      ? [MixedCashTender.usdMode, MixedCashTender.khrMode] : [_selectedMode];
+
+  Map<String, double>? get _tenders {
+    final result = <String, double>{};
+    for (final mode in _activeModes) {
+      if (!_enabled(mode)) return null;
+      final value = _amount(mode);
+      if (value == null) return null;
+      if (value > Decimal.zero) result[mode] = double.parse(value.toString());
+    }
+    return result;
+  }
+
   Decimal? get _received {
-    if (!_enabled(_selectedMode)) return null;
-    final amount = _amount(_selectedMode);
-    return amount == null ? null : _convert(amount, _currency(_selectedMode), widget.currency);
+    final values = _tenders;
+    if (values == null) return null;
+    var total = Decimal.zero;
+    for (final entry in values.entries) {
+      final converted = _convert(MixedCashTender.n(entry.value), _currency(entry.key), widget.currency);
+      if (converted == null) return null;
+      total += converted;
+    }
+    return total;
+  }
+
+  void _selectSplit() {
+    if (!_mixedAvailable) return;
+    setState(() {
+      _split = true;
+      for (final entry in _inputs.entries) {
+        if (entry.key != MixedCashTender.usdMode && entry.key != MixedCashTender.khrMode) {
+          entry.value.clear();
+        }
+      }
+      _changeCurrency = widget.currency;
+    });
   }
 
   String _money(Decimal? amount, String currency) {
@@ -125,6 +165,18 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
         }
         _remark.text = previous?['remark']?.toString() ?? '';
       }
+    }
+    if (_mixedAvailable && tenders is Map && tenders.isNotEmpty &&
+        (tenders.length > 1 || tenders.keys.any((mode) => _currency(mode.toString()) != widget.currency)) &&
+        tenders.keys.every((mode) => _inputs.containsKey(mode) && _enabled(mode.toString()) && _cash(mode.toString()))) {
+      _split = tenders.length > 1;
+      _selectedMode = tenders.keys.first.toString();
+      _changeCurrency = previous?['change_currency']?.toString();
+      for (final entry in tenders.entries) {
+        final value = Decimal.tryParse(entry.value.toString());
+        if (value != null && value > Decimal.zero) _inputs[entry.key]!.text = _groupAmount(value.toString());
+      }
+      _remark.text = previous?['remark']?.toString() ?? '';
     }
     if (_enabled(_selectedMode) && !_cash(_selectedMode)) {
       _inputs[_selectedMode]!.text = _groupAmount(widget.total.toString());
@@ -156,30 +208,41 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
     Decimal? displayAmount(Decimal? amount, String currency) =>
         amount == null ? null : _convert(amount, widget.currency, currency);
     final invalid = received == null;
-    final short = remaining != null && remaining > Decimal.zero;
-    final statusColor = invalid || short ? red : green;
+    final rawShort = remaining != null && remaining > Decimal.zero;
     final activeCurrency = _currency(_selectedMode);
     final totalSecondary = other == null ? null : _convert(payable, widget.currency, other);
 
     final selectedInput = _inputs[_selectedMode]!;
-    final statusAmount = short ? remaining : change;
-    // Change is displayed in both currencies. The invoice currency is the
-    // reference amount; actual change denomination can be noted in Remark.
-    final statusCurrency = widget.currency;
+    final tenders = _tenders;
+    final mixed = tenders != null && tenders.isNotEmpty &&
+        (tenders.length > 1 || _currency(tenders.keys.first) != widget.currency);
+    final changeUnit = mixed ? (_split ? (_changeCurrency ?? widget.currency) : activeCurrency) : widget.currency;
+    Decimal? nativeChange = change;
+    String? mixedError;
+    if (mixed) {
+      nativeChange = null;
+      try {
+        if (!_mixedAvailable || widget.exchange == null) throw const FormatException('Mixed cash not configured.');
+        nativeChange = MixedCashTender.calculate(tenders!, widget.currency, payable,
+            widget.exchange!.usdToKhr, changeUnit);
+      } on FormatException catch (error) { mixedError = error.message.toString(); }
+    }
+    final short = rawShort && (!mixed || nativeChange == null);
+    final statusColor = invalid || short || mixedError != null ? red : green;
+    final statusCurrency = short ? widget.currency : changeUnit;
     final statusOther = statusCurrency == 'USD' ? 'KHR' : 'USD';
-    final nativeChange = change;
-    final canComplete = _enabled(_selectedMode) && !invalid && !short &&
-        payable > Decimal.zero && nativeChange != null &&
-        (_cash(_selectedMode) || received == payable);
+    final statusAmount = short ? remaining : nativeChange;
+    final canComplete = tenders != null && tenders.isNotEmpty && !invalid &&
+        payable > Decimal.zero && nativeChange != null && mixedError == null &&
+        (mixed || !short && (_cash(_selectedMode) || received == payable));
 
     void complete() {
-      if (!canComplete) return;
-      final amount = _amount(_selectedMode);
-      if (amount == null || amount <= Decimal.zero) return;
+      final confirmedChange = nativeChange;
+      if (!canComplete || tenders == null || confirmedChange == null) return;
       Navigator.pop(context, <String, dynamic>{
-        'tenders': <String, double>{_selectedMode: double.parse(amount.toString())},
-        'change_currency': widget.currency,
-        'change_amount': double.parse(nativeChange.toString()),
+        'tenders': tenders,
+        'change_currency': changeUnit,
+        'change_amount': double.parse(confirmedChange.toString()),
         'remark': _remark.text.trim(),
       });
     }
@@ -245,7 +308,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                     Tooltip(message: _enabled(mode) ? mode : _reason(mode),
                       child: ChoiceChip(
                         label: Text(mode, style: const TextStyle(fontSize: 12)),
-                        selected: _selectedMode == mode,
+                        selected: !_split && _selectedMode == mode,
                         selectedColor: greenTint,
                         checkmarkColor: green,
                         visualDensity: VisualDensity.compact,
@@ -254,11 +317,31 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
                       )),
                 ]),
+              if (_mixedAvailable) ...[
+                const SizedBox(height: 6),
+                Align(alignment: Alignment.centerLeft, child: ChoiceChip(
+                  label: const Text('Split USD / KHR'), selected: _split,
+                  onSelected: (_) => _selectSplit())),
+              ],
               if (!_inputs.keys.any(_enabled))
                 const Padding(padding: EdgeInsets.only(top: 4),
                   child: Text('No available payment method.', style: TextStyle(color: red, fontSize: 12))),
               const SizedBox(height: 10),
-              TextField(
+              if (_split) ...[
+                for (final mode in _activeModes) Padding(padding: const EdgeInsets.only(bottom: 8),
+                  child: TextField(controller: _inputs[mode],
+                    keyboardType: TextInputType.numberWithOptions(decimal: _currency(mode) == 'USD'),
+                    inputFormatters: [FilteringTextInputFormatter.allow(RegExp(_currency(mode) == 'USD' ? r'[0-9.]' : r'[0-9]'))],
+                    textAlign: TextAlign.right,
+                    decoration: InputDecoration(labelText: mode, hintText: '0',
+                      errorText: _amount(mode) == null ? 'Invalid amount' : null),
+                    onChanged: (_) => setState(() {}), onSubmitted: (_) => complete())),
+                if (mixed) DropdownButtonFormField<String>(
+                  initialValue: changeUnit, decoration: const InputDecoration(labelText: 'Change Currency'),
+                  items: const [DropdownMenuItem(value: 'USD', child: Text('USD')),
+                    DropdownMenuItem(value: 'KHR', child: Text('KHR'))],
+                  onChanged: (value) => setState(() => _changeCurrency = value)),
+              ] else TextField(
                 key: ValueKey(_selectedMode),
                 controller: selectedInput,
                 enabled: _enabled(_selectedMode),
@@ -314,14 +397,16 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                 onChanged: (_) => setState(() {}),
                 onSubmitted: (_) => complete(),
               ),
+              if (mixedError != null && !short) Padding(padding: const EdgeInsets.only(top: 4),
+                child: Text(mixedError, style: const TextStyle(color: red, fontSize: 12))),
               const SizedBox(height: 8),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                 decoration: BoxDecoration(
-                  color: invalid || short ? const Color(0xfffff2f2) : const Color(0xffeaf6ef),
+                  color: invalid || short || mixedError != null ? const Color(0xfffff2f2) : const Color(0xffeaf6ef),
                   borderRadius: BorderRadius.circular(6)),
                 child: Row(children: [
-                  Expanded(child: Text(invalid ? 'Invalid amount' : short ? 'Balance' : 'Change',
+                  Expanded(child: Text(invalid || (mixedError != null && !short) ? 'Check payment' : short ? 'Balance' : 'Change',
                     style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: statusColor))),
                   Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
                     FittedBox(fit: BoxFit.scaleDown, child: Text(_money(statusAmount, statusCurrency),

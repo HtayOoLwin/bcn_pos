@@ -1,0 +1,35 @@
+# BCN POS mixed cash v1 — test-site rollout
+
+USD and KHR cash may settle one USD or KHR bill without changing customer currency, invoice prices, item quantities or stock. Same-currency checkout continues to post directly to the selected account. Cross-currency or USD+KHR split creates a standard POS Invoice paid by BCN POS Clearing and a paired native-currency Journal Entry in the same request/transaction. No explicit database commit. Offline payment persists the exact original price/tax, tender, rate and account mapping; sync uses the same UUID and historical posting date.
+
+## Prerequisites (USD company and USD POS Profile)
+
+- Company field `custom_default_pos_clearing_account` (Link to Account): enabled, non-group USD non-party Current Asset account; not a cash or receivable account.
+- Mode of Payment: `BCN POS Clearing` (General, mapped to the Company clearing account), `Cash USD` and `Cash KHR` (Cash, distinct native-currency Cash accounts). Assign all three to the POS Profile. The clearing mode is hidden from cashiers and opening cash.
+- Existing POS Invoice custom payment UUID (unique), tender details, exchange rate, change currency and amount fields; POS Opening Entry and POS Closing Entry native cash snapshot fields (Long Text); POS Closing Entry `custom_bcn_cash_snapshot` (Long Text). Preserve legacy data. A nonzero KHR opening must have its native snapshot.
+- Cashier needs standard permission to create/submit POS Invoice and Journal Entry; no ignore_permissions. Verify account dimensions and journal permissions on the test site.
+- Complete existing pending/failed sales and close any legacy clearing shift before deploying. Back up scripts and test in a separate site.
+
+## Deployment order
+
+1. Update/enable the four DocType Event scripts (names and events in files): `bcn_pos_clearing_invoice_submit_guard.py`, `bcn_pos_clearing_invoice_cancel_guard.py`, `bcn_pos_clearing_journal_cancel_guard.py`, `bcn_pos_clearing_closing_guard.py`. Do not enable duplicate scripts. Preserve the old legacy branch.
+2. Update API `bcn_pos_shift`, then `bcn_pos_complete_payment`, `bcn_pos_sync_offline_sales`, `bcn_pos_offline_price_book`. All four guards and the shift API must be enabled with the mixed v1 marker before the checkout scripts advertise mixed cash. Merge any site-specific variations.
+3. Update Flutter app, open a new shift, use Offline Data > Full price refresh for both currencies. Old cached books continue same-currency only until refreshed.
+
+## Test examples (1 USD = 4100 KHR)
+
+- USD bill $10: Cash USD $5 plus Cash KHR 20,500; zero change. POS Invoice paid $10 via clearing. JE Dr Cash USD 5; Dr Cash KHR 20,500 (USD 5); Cr USD Clearing 10. At consolidation, SI debits clearing $10; verify clearing net zero.
+- KHR bill 41,000: same split, invoice stays KHR; check stock, income, clearing and currency amounts.
+- Opposite currency only: USD bill $10 paid KHR 41,000; KHR bill 41,000 paid USD $10.
+- Change: $10 bill paid $5 and KHR 25,000, return KHR 4,500. Physical net KHR 20,500.
+- Normal same-currency sales before and after mixed sale, multiple sales per customer, USD and KHR customer profiles, promotion free rows, printer failure/reprint, retry after timeout and offline restart. Confirm exactly one invoice and one paired journal per mixed request.
+- Close shift: physical USD/KHR counts include journal net cash; standard reconciliation remains tied to POS Invoice payment rows and auto-adds clearing. Verify both native and company currency GL, consolidated invoice, and zero clearing balance. The v2 closing cash snapshot stores physical counted rows separately from standard ERPNext payment reconciliation. Do not use the standard closing screen to bypass the guard.
+- Offline: sync price books, test disconnect, accept split, print local receipt, reconnect, sync, compare journal and original saved tender. Change account mapping before sync: fail closed and retain outbox for administrator review.
+
+## Intentional pilot limits
+
+- Mixed cash supports the two named physical cash modes only; card/bank/QR mixtures and paired cancellation/returns are not supported. The standard same-currency flow remains.
+- Change is only returned up to cash received in that denomination for this transaction. No drawer payout in an unreceived currency. Insufficient payment, midpoint rounding, unbalanced conversion are rejected.
+- KHR mixed sales must be untaxed, with no extra discount/rounding and each net row exactly representable in USD cents, including existing same-customer unconsolidated sales. This avoids a stranded clearing balance during ERPNext merge. Other KHR bills continue same-currency checkout. Offline quotes can fail sync if the server configuration, stock, prior invoices or eligibility changes; retain the saved request, do not collect cash twice.
+- Existing ERPNext print formats are not overwritten. Online invoice remarks record native gross tender and change. To display the two currencies in a custom invoice print, read the `custom_bcn_tender_details` mixed strategy's `received`, `change_currency`, `change_amount`, and `usd_to_khr` fields. For `SD POS Closing - 80mm Thermal`, use the version 2 `custom_bcn_cash_snapshot` rows and counted_native for the physical drawer report (not the standard clearing row). Verify the print format before production.
+- No production deployment or live ledger verification is implied by the source changes.

@@ -6,6 +6,7 @@ import '../auth/auth_session.dart';
 import 'live_payment_service.dart';
 import 'offline_sale_store.dart';
 import 'pos_bootstrap.dart';
+import 'mixed_cash_tender.dart';
 
 /// A quote is tied to the exact customer, shift, currency and ordered cart.
 /// No local estimate (including cached item prices) may authorize payment.
@@ -21,9 +22,22 @@ class OfflineQuote {
   String get currency => data['currency'] as String;
   Decimal get total => Decimal.parse(data['payable'].toString());
   Decimal get rate => Decimal.parse(data['usd_to_khr'].toString());
-  List<String> get modes => List<String>.from(data['modes'] as List);
-  Map<String, dynamic> get modeDetails =>
-      Map<String, dynamic>.from(data['mode_details'] as Map);
+  List<String> get modes =>
+      List<String>.from(data['modes'] as List).where((mode) => modeDetails[mode]?['enabled'] == true).toList();
+  Map<String, dynamic> get modeDetails {
+    final result = Map<String, dynamic>.from(data['mode_details'] as Map);
+    if (!MixedCashTender.eligible(currency, rate, snapshot)) {
+      for (final key in result.keys.toList()) {
+        final raw = result[key];
+        if (raw is Map && raw['mixed_cash'] == true) {
+          final detail = Map<String, dynamic>.from(raw)..remove('mixed_cash')..remove('clearing_account');
+          if (detail['currency'] != currency) detail['enabled'] = false;
+          result[key] = detail;
+        }
+      }
+    }
+    return result;
+  }
 
   DateTime? postingTime(DateTime now) {
     final age = now.difference(receivedAt);
@@ -63,7 +77,7 @@ class OfflineCheckoutService {
       ..remove('local_receipt');
     final response = await session.client.post<Map<String, dynamic>>(
       'api/method/bcn_pos_sync_offline_sales',
-      data: {...serverPayload, 'action': action},
+      data: {...serverPayload, 'mixed_cash_version': 1, 'action': action},
       options: Options(contentType: Headers.jsonContentType,
         sendTimeout: const Duration(seconds: 15),
         receiveTimeout: const Duration(seconds: 30)),
@@ -130,9 +144,7 @@ class OfflineCheckoutService {
     }
     for (final mode in quote.modes) {
       final info = quote.modeDetails[mode];
-      if (info is! Map || info['enabled'] != true || info['type'] != 'Cash' ||
-          info['currency'] != currency || info['account'] is! String ||
-          (info['account'] as String).isEmpty) {
+      if (!MixedCashTender.validMode(mode, info, currency)) {
         throw const FormatException('Invalid offline cash configuration.');
       }
     }
@@ -152,17 +164,27 @@ class OfflineCheckoutService {
       throw const FormatException('Offline quote expired or cart changed.');
     }
     final tenders = tender['tenders'];
-    if (tenders is! Map || tenders.length != 1) {
-      throw const FormatException('Select one cash payment method.');
+    if (tenders is! Map || tenders.isEmpty ||
+        !tenders.keys.every((mode) => quote.modes.contains(mode) &&
+            MixedCashTender.validMode(mode, quote.modeDetails[mode], quote.currency))) {
+      throw const FormatException('Invalid offline cash mode.');
     }
-    final mode = tenders.keys.single;
-    if (!quote.modes.contains(mode) || tender['change_currency'] != quote.currency) {
-      throw const FormatException('Offline payment requires same-currency cash.');
-    }
-    final received = Decimal.parse(tenders.values.single.toString());
+    final mode = tenders.keys.first;
+    final mixed = tenders.length > 1 || quote.modeDetails[mode]['currency'] != quote.currency;
+    final changeCurrency = tender['change_currency']?.toString() ?? '';
     final change = Decimal.parse(tender['change_amount'].toString());
-    if (received < quote.total || change != received - quote.total) {
-      throw const FormatException('Invalid cash payment or change.');
+    Map<String, String>? accounts;
+    if (mixed) {
+      accounts = MixedCashTender.accounts(quote.modeDetails);
+      if (accounts == null || !MixedCashTender.eligible(quote.currency, quote.rate, quote.snapshot) ||
+          MixedCashTender.calculate(tenders, quote.currency, quote.total, quote.rate, changeCurrency) != change) {
+        throw const FormatException('Invalid offline mixed cash payment.');
+      }
+    } else {
+      final received = Decimal.parse(tenders.values.single.toString());
+      if (changeCurrency != quote.currency || received < quote.total || change != received - quote.total) {
+        throw const FormatException('Invalid cash payment or change.');
+      }
     }
     final timestamp = posting.toIso8601String();
     return {
@@ -174,9 +196,9 @@ class OfflineCheckoutService {
       'expected_total': quote.total.toString(),
       'expected_rate': quote.rate.toString(),
       'expected_snapshot': jsonEncode(quote.snapshot),
-      'expected_account': quote.modeDetails[mode]['account'],
+      if (mixed) 'expected_accounts': jsonEncode(accounts) else 'expected_account': quote.modeDetails[mode]['account'],
       'tenders': jsonEncode(tenders),
-      'change_currency': quote.currency, 'change_amount': tender['change_amount'],
+      'change_currency': changeCurrency, 'change_amount': tender['change_amount'],
       'remark': tender['remark'] ?? '',
     };
   }

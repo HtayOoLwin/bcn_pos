@@ -1,3 +1,4 @@
+# BCN mixed cash v1
 # Server Script: API / bcn_pos_shift / Allow Guest = No
 # Call using POST. Uses standard ERPNext v16 opening and closing documents.
 user = frappe.session.user
@@ -301,6 +302,9 @@ elif action in ("summary", "close", "status"):
                 if dimension.fieldname not in dimension_fields:
                     dimension_fields.append(dimension.fieldname)
             has_pos_return = False
+            mixed_native = {"USD": 0, "KHR": 0}
+            mixed_base = {"USD": 0, "KHR": 0}
+            mixed_refs = []
             for row in data.get("invoices"):
                 doctype = row.get("doctype")
                 if doctype not in ("POS Invoice", "Sales Invoice"):
@@ -361,6 +365,29 @@ elif action in ("summary", "close", "status"):
                             or nonzero_payments[0].type != "Cash"
                             or frappe.utils.flt(nonzero_payments[0].amount) != payable):
                         group["safe_cash_only"] = False
+                details = json.loads(invoice.get("custom_bcn_tender_details") or "{}")
+                mixed_sale = details.get("strategy") == "bcn_mixed_currency_v1"
+                if mixed_sale:
+                    if (doctype != "POS Invoice" or invoice.is_return or details.get("opening_entry") != opening.name
+                            or native_khr is None or details.get("accounts", {}).get("Cash KHR") != native_khr_account
+                            or len(invoice.payments) != 1 or invoice.payments[0].mode_of_payment != clearing_mode
+                            or invoice.payments[0].account != details.get("accounts", {}).get(clearing_mode)
+                            or frappe.utils.flt(invoice.payments[0].base_amount, 2) != frappe.utils.flt(details.get("base_payable"), 2)):
+                        frappe.throw("Invalid mixed cash sale: " + invoice.name)
+                    journal = frappe.get_doc("Journal Entry", details.get("journal_entry"))
+                    if (journal.docstatus != 1 or journal.company != invoice.company
+                            or journal.user_remark != "BCN POS Mixed Cash: " + invoice.name + " / " + details["request_id"]):
+                        frappe.throw("Missing mixed cash journal: " + invoice.name)
+                    sale_rate = frappe.utils.flt(details.get("usd_to_khr"))
+                    if not sale_rate > 0:
+                        frappe.throw("Invalid mixed sale exchange rate")
+                    for unit in ("USD", "KHR"):
+                        value = frappe.utils.flt(details["net"][unit], 0 if unit == "KHR" else 2)
+                        if value < 0:
+                            frappe.throw("Negative mixed cash net amount")
+                        mixed_native[unit] = mixed_native[unit] + value
+                        mixed_base[unit] = mixed_base[unit] + frappe.utils.flt(value if unit == "USD" else value / sale_rate, 2)
+                    mixed_refs.append(invoice.name)
                 # Standard ERPNext change is separate from payment rows. BCN
                 # same-currency checkout already records net payment and zero
                 # standard change, so its custom change is not deducted again.
@@ -383,9 +410,9 @@ elif action in ("summary", "close", "status"):
                     change_index = candidates[0]
                 for payment in invoice.payments:
                     mode = payment.mode_of_payment
-                    if mode == clearing_mode and frappe.utils.flt(payment.amount):
+                    if mode == clearing_mode and frappe.utils.flt(payment.amount) and not mixed_sale:
                         frappe.throw("Legacy clearing payment needs its original shift workflow")
-                    if mode == clearing_mode:
+                    if mode == clearing_mode and not mixed_sale:
                         continue
                     if mode not in balances:
                         balances[mode] = {"opening_amount": 0, "expected_amount": 0}
@@ -502,13 +529,20 @@ elif action in ("summary", "close", "status"):
             closing.net_total = frappe.utils.flt(closing.net_total, 2)
             closing.total_taxes_and_charges = frappe.utils.flt(closing.total_taxes_and_charges, 2)
         if opening.get("custom_bcn_cash_snapshot"):
+            mixed_native = {"USD": 0, "KHR": 0}
+            mixed_base = {"USD": 0, "KHR": 0}
+            mixed_refs = []
             consolidation_rounding = []
             native_khr = None
             native_cash_note = ""
         rows = []
         for mode in sorted(balances.keys()):
+            if mode == clearing_mode and mixed_refs:
+                continue
             row = balances[mode]
-            physical = native_khr if mode == "Cash KHR" and native_khr is not None else row
+            physical = dict(native_khr if mode == "Cash KHR" and native_khr is not None else row)
+            if mixed_refs and mode in ("Cash USD", "Cash KHR"):
+                physical["expected_amount"] = frappe.utils.flt(physical["expected_amount"] + mixed_native[mode[-3:]], 0 if mode == "Cash KHR" else 2)
             display_currency = "KHR" if mode == "Cash KHR" and native_khr is not None else (mode[-3:] if opening.get("custom_bcn_cash_snapshot") else profile.currency)
             rows.append({
                 "mode_of_payment": mode,
@@ -518,7 +552,9 @@ elif action in ("summary", "close", "status"):
                 "base_opening_amount": row["opening_amount"] if not opening.get("custom_bcn_cash_snapshot") else None,
                 "base_expected_amount": row["expected_amount"] if not opening.get("custom_bcn_cash_snapshot") else None
             })
-        snapshot = json.dumps({"invoices": sorted(refs), "payments": rows, "grand_total": closing.grand_total, "consolidation_rounding": consolidation_rounding})
+        mixed_snapshot = {"invoice_refs": sorted(mixed_refs), "native": mixed_native, "base": mixed_base,
+            "clearing_base": balances[clearing_mode]["expected_amount"] if mixed_refs else 0}
+        snapshot = json.dumps({"invoices": sorted(refs), "payments": rows, "grand_total": closing.grand_total, "consolidation_rounding": consolidation_rounding, "mixed_cash": mixed_snapshot})
         if action == "summary":
             closing.check_permission("create")
             frappe.response["message"] = {
@@ -526,7 +562,7 @@ elif action in ("summary", "close", "status"):
                 "opening_entry": opening.name,
                 "currency": profile.currency,
                 "native_cash": bool(opening.get("custom_bcn_cash_snapshot")) or native_khr is not None,
-                "native_cash_note": native_cash_note,
+                "native_cash_note": (native_cash_note + " Mixed cash journals included in physical USD/KHR counts; clearing is reconciled automatically.").strip() if mixed_refs else native_cash_note,
                 "invoice_count": len(refs),
                 "grand_total": closing.grand_total,
                 "payments": rows,
@@ -536,7 +572,7 @@ elif action in ("summary", "close", "status"):
         else:
             if frappe.form_dict.get("snapshot") != snapshot:
                 frappe.throw("Shift totals changed. Reload closing summary and recount.")
-            if set(amounts.keys()) != set(balances.keys()):
+            if set(amounts.keys()) != set([row["mode_of_payment"] for row in rows]):
                 frappe.throw("Enter closing amounts for every payment method")
             for row in rows:
                 mode = row["mode_of_payment"]
@@ -560,7 +596,7 @@ elif action in ("summary", "close", "status"):
                     opening_amount = frappe.utils.flt(opening_amount / divisor, 2)
                     expected_amount = frappe.utils.flt(expected_amount / divisor, 2)
                     value = frappe.utils.flt(value / divisor, 2)
-                elif mode == "Cash KHR" and native_khr is not None:
+                elif (mode == "Cash KHR" and native_khr is not None) or (mixed_refs and mode == "Cash USD"):
                     # Actual native cash must match exactly. Its historical base
                     # value already includes any verified consolidation rounding.
                     opening_amount = row["base_opening_amount"]
@@ -573,6 +609,12 @@ elif action in ("summary", "close", "status"):
                     "closing_amount": value,
                     "difference": frappe.utils.flt(value - expected_amount, 2)
                 })
+            if mixed_refs:
+                clearing_base = mixed_snapshot["clearing_base"]
+                closing.append("payment_reconciliation", {"mode_of_payment": clearing_mode, "opening_amount": 0,
+                    "expected_amount": clearing_base, "closing_amount": clearing_base, "difference": 0})
+                closing.custom_bcn_cash_snapshot = json.dumps({"version": 2, "opening_entry": opening.name,
+                    "invoice_refs": sorted(refs), "mixed_cash": mixed_snapshot, "rows": rows, "counted_native": amounts})
             if opening.get("custom_bcn_cash_snapshot"):
                 closing.custom_bcn_cash_snapshot = json.dumps({"version": 1, "opening_entry": opening.name,
                     "usd_to_khr": rate, "accounts": accounts, "rows": rows, "counted_native": amounts,
@@ -580,7 +622,7 @@ elif action in ("summary", "close", "status"):
             elif native_khr is not None and frappe.get_meta("POS Closing Entry").get_field("custom_bcn_native_cash_snapshot"):
                 closing.custom_bcn_native_cash_snapshot = json.dumps({"version": 1, "opening_entry": opening.name,
                     "account": native_khr_account, "currency": "KHR", "native_opening": native_khr["opening_amount"],
-                    "native_expected": native_khr["expected_amount"], "native_counted": amounts["Cash KHR"],
+                    "native_expected": native_khr["expected_amount"] + mixed_native["KHR"], "native_counted": amounts["Cash KHR"],
                     "base_opening": balances["Cash KHR"]["opening_amount"], "base_expected": balances["Cash KHR"]["expected_amount"]})
             closing.insert()
             closing.submit()

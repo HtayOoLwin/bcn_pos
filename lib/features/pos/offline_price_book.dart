@@ -9,6 +9,7 @@ import 'package:dio/dio.dart';
 import 'package:uuid/uuid.dart';
 import '../auth/auth_session.dart';
 import 'offline_checkout_service.dart';
+import 'mixed_cash_tender.dart';
 import 'pos_bootstrap.dart';
 
 /// Server-validated rates for one customer and an opening shift. Exact
@@ -176,8 +177,7 @@ class OfflinePriceBook {
     }
     for (final mode in policy['modes'] as List) {
       final info = (policy['mode_details'] as Map)[mode];
-      if (mode is! String || info is! Map || info['type'] != 'Cash' ||
-          info['enabled'] != true || info['currency'] != currency || info['account'] is! String) {
+      if (!MixedCashTender.validMode(mode, info, currency)) {
         throw const FormatException('Invalid offline cash mode.');
       }
     }
@@ -641,7 +641,7 @@ class OfflinePriceBookService {
       final id = const Uuid().v4();
       final response = await session.client.post<Map<String, dynamic>>(
         'api/method/bcn_pos_offline_price_book',
-        data: {'request_id': id, 'pos_profile': setup.profile,
+        data: {'request_id': id, 'mixed_cash_version': 1, 'pos_profile': setup.profile,
           'opening_entry': setup.openingEntry, 'customer': customer,
           'promotion_only': 1, 'include_promotion_quotes': 1,
           'price_sync_mode': current.policy['price_sync_mode'] ?? 'verified_v1'},
@@ -850,7 +850,7 @@ class OfflinePriceBookService {
       try {
         response = await session.client.post<Map<String, dynamic>>(
           'api/method/bcn_pos_offline_price_book',
-          data: {'request_id': id, 'pos_profile': setup.profile,
+          data: {'request_id': id, 'mixed_cash_version': 1, 'pos_profile': setup.profile,
             'opening_entry': setup.openingEntry, 'customer': customer,
             'after': after, 'page_size': pageSize,
             'check_revision': checkRevision ? 1 : 0,
