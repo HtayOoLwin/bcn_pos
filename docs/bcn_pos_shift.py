@@ -25,6 +25,7 @@ clearing_mode = "BCN POS Clearing"
 configured = [row.mode_of_payment for row in profile.payments]
 # New shifts never require clearing configuration. Preserve the old workflow
 # only for an existing opening that actually carries a legacy snapshot.
+# Keep legacy Account types readable; new mixed payment requires a Bank-type ledger.
 clearing_enabled = False
 legacy_snapshot = None
 if action in ("summary", "close"):
@@ -48,7 +49,7 @@ if legacy_snapshot:
     if mapped != [clearing_account]:
         frappe.throw("BCN POS Clearing company mapping must match Company Default POS Clearing Account")
     clearing_info = frappe.db.get_value("Account", clearing_account, ["company", "account_currency", "root_type", "account_type", "is_group", "disabled"], as_dict=True)
-    if not clearing_info or clearing_info.company != profile.company or clearing_info.account_currency != "USD" or clearing_info.root_type != "Asset" or clearing_info.account_type not in ("", None, "Current Asset") or clearing_info.is_group or clearing_info.disabled:
+    if not clearing_info or clearing_info.company != profile.company or clearing_info.account_currency != "USD" or clearing_info.root_type != "Asset" or clearing_info.account_type not in ("Bank", "", None, "Current Asset") or clearing_info.is_group or clearing_info.disabled:
         frappe.throw("Invalid Company Default POS Clearing Account")
     if profile.currency != "USD" or frappe.db.get_value("Company", profile.company, "default_currency") != "USD":
         frappe.throw("Clearing shift requires USD company and profile currency")

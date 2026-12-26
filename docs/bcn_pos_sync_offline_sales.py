@@ -45,7 +45,7 @@ def mixed_cash_config(profile, opening, invoice, mode_details):
                 or mop.type != expected_type or payment.type != expected_type or mappings != [payment.account]):
             return None
         if mode == "BCN POS Clearing":
-            if payment.account != clearing or account.account_type not in ("", None, "Current Asset"):
+            if payment.account != clearing or account.account_type != "Bank":
                 return None
         else:
             if account.account_type != "Cash":

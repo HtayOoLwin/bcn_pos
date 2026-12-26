@@ -50,8 +50,8 @@ def mixed_cash_config(profile, opening, invoice, mode_details):
                 or mop.type != expected_type or payment.type != expected_type or mappings != [payment.account]):
             return mixed_cash_unavailable(mode_details, "Check " + mode + ": enabled Mode of Payment, company account, " + expected_currency + " currency, " + expected_type + " type and account mapping")
         if mode == "BCN POS Clearing":
-            if payment.account != clearing or account.account_type not in ("", None, "Current Asset"):
-                return mixed_cash_unavailable(mode_details, "BCN POS Clearing must map to the Company USD Current Asset clearing account")
+            if payment.account != clearing or account.account_type != "Bank":
+                return mixed_cash_unavailable(mode_details, "BCN POS Clearing must map to a dedicated Company USD Bank-type clearing ledger")
         else:
             if account.account_type != "Cash":
                 return mixed_cash_unavailable(mode_details, "Set Account Type to Cash for " + mode)

@@ -105,7 +105,7 @@ class ClosingGuardTest(unittest.TestCase):
 
 
 class MixedCashDiagnosticsTest(unittest.TestCase):
-    def config(self, script, *, version=1, missing_guard=False, no_permission=False):
+    def config(self, script, *, version=1, missing_guard=False, no_permission=False, clearing_type="Bank"):
         tree = ast.parse((ROOT / "docs" / script).read_text(encoding="utf-8"))
         functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)
                      and node.name in ("mixed_cash_config", "mixed_cash_unavailable")]
@@ -121,7 +121,7 @@ class MixedCashDiagnosticsTest(unittest.TestCase):
             if doctype == "Company":
                 return "USD Clearing"
             return Row(company="Test Co", account_currency="KHR" if name == "KHR Cash" else "USD",
-                       root_type="Asset", account_type="Current Asset" if name == "USD Clearing" else "Cash",
+                       root_type="Asset", account_type=clearing_type if name == "USD Clearing" else "Cash",
                        is_group=0, disabled=0)
         def check_permission(action):
             if no_permission and action == "submit":
@@ -149,7 +149,10 @@ class MixedCashDiagnosticsTest(unittest.TestCase):
         for script in ("bcn_pos_complete_payment.py", "bcn_pos_offline_price_book.py"):
             for settings, message in (({"version": 0}, "Update the POS app"),
                                       ({"missing_guard": True}, "Invoice Submit Guard"),
-                                      ({"no_permission": True}, "Journal Entry Create and Submit")):
+                                      ({"no_permission": True}, "Journal Entry Create and Submit"),
+                                      ({"clearing_type": "Current Asset"}, "Bank-type clearing ledger"),
+                                      ({"clearing_type": "Receivable"}, "Bank-type clearing ledger"),
+                                      ({"clearing_type": "Cash"}, "Bank-type clearing ledger")):
                 with self.subTest(script=script, settings=settings):
                     result, details = self.config(script, **settings)
                     self.assertIsNone(result)

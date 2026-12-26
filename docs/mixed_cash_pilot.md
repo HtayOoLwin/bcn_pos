@@ -4,7 +4,7 @@ USD and KHR cash may settle one USD or KHR bill without changing customer curren
 
 ## Prerequisites (USD company and USD POS Profile)
 
-- Company field `custom_default_pos_clearing_account` (Link to Account): enabled, non-group USD non-party Current Asset account; not a cash or receivable account.
+- Company field `custom_default_pos_clearing_account` (Link to Account): enabled, non-group USD dedicated **Bank-type** clearing ledger under Current Assets; not a real bank balance, Cash or Receivable account. ERPNext v16 Mode of Payment filters and validates ledger types Bank/Cash/Receivable even for General modes. Keep Mode of Payment type General. Do not repurpose any live bank account.
 - Mode of Payment: `BCN POS Clearing` (General, mapped to the Company clearing account), `Cash USD` and `Cash KHR` (Cash, distinct native-currency Cash accounts). Assign all three to the POS Profile. The clearing mode is hidden from cashiers and opening cash.
 - Existing POS Invoice custom payment UUID (unique), tender details, exchange rate, change currency and amount fields; POS Opening Entry and POS Closing Entry native cash snapshot fields (Long Text); POS Closing Entry `custom_bcn_cash_snapshot` (Long Text). Preserve legacy data. A nonzero KHR opening must have its native snapshot.
 - Cashier needs standard permission to create/submit POS Invoice and Journal Entry; no ignore_permissions. Verify account dimensions and journal permissions on the test site.
@@ -13,7 +13,7 @@ USD and KHR cash may settle one USD or KHR bill without changing customer curren
 ## Deployment order
 
 1. Update/enable the four DocType Event scripts (names and events in files): `bcn_pos_clearing_invoice_submit_guard.py`, `bcn_pos_clearing_invoice_cancel_guard.py`, `bcn_pos_clearing_journal_cancel_guard.py`, `bcn_pos_clearing_closing_guard.py`. Do not enable duplicate scripts. Preserve the old legacy branch.
-2. Update API `bcn_pos_shift`, then `bcn_pos_complete_payment`, `bcn_pos_sync_offline_sales`, `bcn_pos_offline_price_book`. All four guards and the shift API must be enabled with the mixed v1 marker before the checkout scripts advertise mixed cash. Merge any site-specific variations.
+2. Update API `bcn_pos_shift`, then `bcn_pos_complete_payment`, `bcn_pos_sync_offline_sales`, `bcn_pos_offline_price_book`. All four guards and the shift API must be enabled with the mixed v1 marker before the checkout scripts advertise mixed cash. Merge any site-specific variations. Deploy all four API scripts together before testing the Bank-type clearing ledger, including offline sync. If changing the type of a clearing account, use an unused ledger; do not change a ledger with historical transactions without accounting review.
 3. Update Flutter app, open a new shift, use Offline Data > Full price refresh for both currencies. Old cached books continue same-currency only until refreshed.
 
 ## Test examples (1 USD = 4100 KHR)
