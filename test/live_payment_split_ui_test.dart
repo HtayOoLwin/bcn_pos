@@ -15,6 +15,7 @@ final addPayment = find.byKey(const ValueKey('split-add-payment'));
 
 Future<void> openPayment(WidgetTester tester, {
   Map<String, dynamic>? previous,
+  int total = 10250,
   required ValueChanged<Object?> onResult,
 }) async {
   await tester.binding.setSurfaceSize(const Size(1000, 900));
@@ -26,7 +27,7 @@ Future<void> openPayment(WidgetTester tester, {
         final result = await showDialog<Object?>(context: context, builder: (_) =>
           LivePaymentDialog(
             customer: 'Walk In KHR', currency: 'KHR',
-            total: Decimal.fromInt(10250),
+            total: Decimal.fromInt(total),
             modes: details.keys.toList(),
             exchange: LiveExchange(Decimal.fromInt(4100)),
             modeDetails: details, previousTender: previous,
@@ -39,19 +40,28 @@ Future<void> openPayment(WidgetTester tester, {
   await tester.pumpAndSettle();
 }
 
+Future<void> tapVisible(WidgetTester tester, Finder finder) async {
+  await tester.ensureVisible(finder);
+  await tester.pumpAndSettle();
+  await tester.tap(finder);
+  await tester.pumpAndSettle();
+}
+
 void main() {
   testWidgets('single payment remains unchanged; split adds unique removable rows', (tester) async {
-    await openPayment(tester, onResult: (_) {});
+    // Keep the formatting exercise below the bill amount; the dedicated
+    // change test covers overpayment and return-change selection.
+    await openPayment(tester, total: 10000000, onResult: (_) {});
     expect(find.text('Received (KHR)'), findsOneWidget);
     expect(addPayment, findsNothing);
 
-    await tester.tap(find.text('Split Payment'));
-    await tester.pumpAndSettle();
+    await tapVisible(tester, find.text('Split Payment'));
     expect(find.byKey(const ValueKey('payment-mode-Cash USD')), findsOneWidget);
     expect(find.byKey(const ValueKey('payment-mode-KHQR')), findsOneWidget);
     expect(amount('Cash KHR'), findsOneWidget);
     expect(amount('Cash USD'), findsNothing);
     expect(amount('KHQR'), findsNothing);
+    await tester.ensureVisible(amount('Cash KHR'));
     await tester.enterText(amount('Cash KHR'), '1234567');
     await tester.pump();
     final khr = tester.widget<TextField>(amount('Cash KHR'));
@@ -61,29 +71,25 @@ void main() {
     await tester.pump();
     expect(khr.controller!.text, '1,234,567');
 
-    await tester.tap(addPayment);
-    await tester.pumpAndSettle();
+    await tapVisible(tester, addPayment);
     expect(amount('Cash USD'), findsOneWidget);
+    await tester.ensureVisible(amount('Cash USD'));
     await tester.enterText(amount('Cash USD'), '1234.50');
     await tester.pump();
     final usd = tester.widget<TextField>(amount('Cash USD'));
     expect(usd.controller!.text, '1,234.50');
     expect(usd.textAlign, TextAlign.right);
-    await tester.tap(addPayment);
-    await tester.pumpAndSettle();
+    await tapVisible(tester, addPayment);
     expect(amount('KHQR'), findsOneWidget);
     expect(tester.widget<OutlinedButton>(addPayment).onPressed, isNull);
 
-    await tester.tap(find.byKey(const ValueKey('split-remove-Cash USD')));
-    await tester.pumpAndSettle();
+    await tapVisible(tester, find.byKey(const ValueKey('split-remove-Cash USD')));
     expect(amount('Cash USD'), findsNothing);
-    await tester.tap(addPayment);
-    await tester.pumpAndSettle();
+    await tapVisible(tester, addPayment);
     expect(tester.widget<TextField>(amount('Cash USD')).controller!.text, isEmpty);
 
     expect(find.text('Single Payment'), findsNothing);
-    await tester.tap(find.byKey(const ValueKey('payment-mode-Cash KHR')));
-    await tester.pumpAndSettle();
+    await tapVisible(tester, find.byKey(const ValueKey('payment-mode-Cash KHR')));
     expect(find.text('Received (KHR)'), findsOneWidget);
     expect(addPayment, findsNothing);
   });
