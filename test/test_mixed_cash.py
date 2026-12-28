@@ -255,6 +255,28 @@ class ProfileSplitSettlementTest(unittest.TestCase):
             with self.assertRaises(Rejected):
                 settle({"Cash USD": 1}, modes, "KHR", 3100, 4100, "Cash KHR", 999, 0.76, True)
 
+    def test_base_neutral_rounded_change(self):
+        modes = {"Cash USD": {"currency": "USD", "type": "Cash", "account": "USD"},
+                 "Cash KHR": {"currency": "KHR", "type": "Cash", "account": "KHR"}}
+        for script in SCRIPTS:
+            settle = function(script, "profile_split_values")
+            tender = {"Cash USD": 10, "Cash KHR": 4500}
+            result = settle(tender, modes, "KHR", 45100, 4100, "Cash USD", 0.10, 11, True, True)
+            self.assertEqual(result["net"], {"Cash USD": 9.9, "Cash KHR": 4500})
+            self.assertEqual(result["rounding_khr"], -10)
+            self.assertTrue(result["cross"])
+            # Old clients / offline queues cannot opt into this automatically.
+            with self.assertRaises(Rejected):
+                settle(tender, modes, "KHR", 45100, 4100, "Cash USD", 0.10, 11, True)
+            with self.assertRaises(Rejected):
+                settle(tender, modes, "KHR", 45100, 4100, "Cash USD", 0.09, 11, True, True)
+            # Company currency mismatch must still be rejected.
+            with self.assertRaises(Rejected):
+                settle(tender, modes, "KHR", 45100, 4100, "Cash USD", 0.10, 11.01, True, True)
+            bank_modes = dict(modes, **{"Cash KHR": {"currency": "KHR", "type": "Bank", "account": "KHR"}})
+            with self.assertRaises(Rejected):
+                settle(tender, bank_modes, "KHR", 45100, 4100, "Cash USD", 0.10, 11, True, True)
+
     def test_drawer_change_journal_debit_credit(self):
         for script in SCRIPTS:
             post = function(script, "profile_split_journal")
@@ -397,3 +419,4 @@ class ProfileSplitClosingGuardTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

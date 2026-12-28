@@ -394,7 +394,8 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
           changeMode: drawerEnabled ? changeMode : null);
         if (widget.exchange == null) throw const FormatException('Exchange rate unavailable.');
         nativeChange = ProfileSplitTender.calculate(confirmedTenders, selected, widget.currency, payable,
-            widget.exchange!.usdToKhr, changeMode, allowDrawerChange: drawerEnabled);
+            widget.exchange!.usdToKhr, changeMode, allowDrawerChange: drawerEnabled,
+            allowRoundedChange: drawerEnabled && selected.keys.every((mode) => widget.modeDetails[mode]['rounded_change'] == true));
       } on FormatException catch (error) { mixedError = error.message.toString(); }
     } else if (mixed) {
       nativeChange = null;
@@ -427,7 +428,8 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
             ProfileSplitTender.selected(changeTenders, widget.modeDetails,
               changeMode: drawerEnabled ? mode : null),
             widget.currency, payable, exchange.usdToKhr, mode,
-            allowDrawerChange: drawerEnabled);
+            allowDrawerChange: drawerEnabled,
+            allowRoundedChange: drawerEnabled && {...changeTenders.keys, mode}.every((m) => widget.modeDetails[m]['rounded_change'] == true));
         }
         return MixedCashTender.calculate(changeTenders, widget.currency, payable,
           exchange.usdToKhr, _currency(mode));
@@ -755,4 +757,5 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
     );
   }
 }
+
 

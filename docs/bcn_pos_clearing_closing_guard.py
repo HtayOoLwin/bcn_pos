@@ -1,3 +1,5 @@
+# BCN base-neutral rounded change v1
+# Rounded change is base-neutral; reconcile actual signed split_net, never theoretical change.
 # BCN drawer change v1
 # BCN profile split v2
 # BCN mixed cash v1
@@ -192,3 +194,4 @@ if not opening.get("custom_bcn_cash_snapshot"):
                     or frappe.utils.flt(counted[mode], 0) != frappe.utils.flt(expected, 0)
                     or frappe.utils.flt(mixed.get("profile_direct_khr", {}).get(mode), 0) != frappe.utils.flt(expected_direct, 0)):
                 frappe.throw("Close this profile split through BCN POS: " + mode)
+

@@ -143,7 +143,7 @@ class ProfileSplitTender {
   static bool manual(Map modes) => modes.values.any((m) => m['type'] != 'Cash');
 
   static Decimal calculate(Map tenders, Map modes, String currency, Decimal total,
-      Decimal rate, String changeMode, {bool allowDrawerChange = false}) {
+      Decimal rate, String changeMode, {bool allowDrawerChange = false, bool allowRoundedChange = false}) {
     if (tenders.isEmpty || currency != 'USD' && currency != 'KHR' ||
         rate <= Decimal.zero || total <= Decimal.zero ||
         tenders.keys.any((mode) => !modes.containsKey(mode))) {
@@ -167,6 +167,7 @@ class ProfileSplitTender {
     if (excess < Decimal.zero) throw const FormatException('Insufficient payment.');
     final net = Map<String, Decimal>.from(received);
     var change = Decimal.zero;
+    var rounded = false;
     if (excess > Decimal.zero) {
       final info = modes[changeMode];
       if (info == null || info['type'] != 'Cash' || (!net.containsKey(changeMode) && !allowDrawerChange)) {
@@ -179,7 +180,12 @@ class ProfileSplitTender {
           (!allowDrawerChange || !tenders.keys.every((mode) => modes[mode]['type'] == 'Cash'))) {
         throw const FormatException('Drawer change requires cash tenders and enabled drawer settlement.');
       }
-      if (change > receivedInMode &&
+      final difference = excess - (unit == 'USD' ? change * rate : change);
+      final halfQuantum = unit == 'USD' ? MixedCashTender.ratio(rate, Decimal.fromInt(200)) : MixedCashTender.half;
+      rounded = change > Decimal.zero && difference != Decimal.zero &&
+          difference > -halfQuantum && difference < halfQuantum && allowDrawerChange &&
+          allowRoundedChange && tenders.keys.every((mode) => modes[mode]['type'] == 'Cash');
+      if (change > receivedInMode && !rounded &&
           (unit == 'USD' ? change * rate : change) != excess) {
         throw const FormatException('Change denomination cannot return the exact amount; choose another cash currency.');
       }
@@ -200,9 +206,10 @@ class ProfileSplitTender {
           currency == 'KHR' ? entry.value * rate : MixedCashTender.ratio(entry.value, rate);
     }
     final expected = currency == 'USD' ? total : MixedCashTender.round(MixedCashTender.ratio(total, rate), 'USD');
-    if (base != expected || MixedCashTender.round(actual, currency) != total) {
+    if (base != expected || (rounded && !cross) || (!rounded && MixedCashTender.round(actual, currency) != total)) {
       throw const FormatException('Split does not balance. Use exact payment.');
     }
     return change;
   }
 }
+

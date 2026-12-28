@@ -1,3 +1,5 @@
+# BCN base-neutral rounded change v1
+# Rounded change is base-neutral; reconcile actual signed split_net, never theoretical change.
 # BCN drawer change v1
 # BCN profile KHR projection v1
 # BCN profile split v2
@@ -685,4 +687,5 @@ elif action in ("summary", "close", "status"):
             }
 else:
     frappe.throw("Invalid shift action")
+
 

@@ -1,3 +1,4 @@
+# BCN base-neutral rounded change v1
 # BCN drawer change v1
 # BCN profile KHR projection v1
 def profile_khr_invoice_supported(invoice, rate):
@@ -175,7 +176,24 @@ if details.get("profile_split_version") == 2:
         computed_native = computed_native + (value if unit == doc.currency else (value * rate if doc.currency == "KHR" else value / rate))
         if value:
             expected[mode] = {"account": info["account"], "currency": unit, "amount": value, "type": info["type"]}
-    if frappe.utils.flt(computed_base, 2) != base or frappe.utils.flt(computed_native, 0 if doc.currency == "KHR" else 2) != total:
+    rounded = details.get("rounded_change_version") == 1
+    if rounded:
+        if not cross or not change or opening.get("custom_bcn_cash_snapshot"):
+            frappe.throw("Rounded change requires cross-currency cash settlement")
+        received_khr = 0
+        for received_mode in received:
+            if modes[received_mode]["type"] != "Cash":
+                frappe.throw("Rounded change requires cash receipts")
+            received_khr = received_khr + frappe.utils.flt(received[received_mode]) * (rate if modes[received_mode]["currency"] == "USD" else 1)
+        due_khr = total * rate if doc.currency == "USD" else total
+        unit = modes[change_mode]["currency"]
+        quantum = rate / 100 if unit == "USD" else 1
+        difference = received_khr - due_khr - change * (rate if unit == "USD" else 1)
+        if (received_khr < due_khr or abs(difference) <= 0.000001 or abs(difference) >= quantum / 2
+                or change != frappe.utils.flt(change, 2 if unit == "USD" else 0)
+                or abs(difference - frappe.utils.flt(details.get("change_rounding_khr"))) > 0.000001):
+            frappe.throw("Invalid rounded change difference")
+    if frappe.utils.flt(computed_base, 2) != base or (not rounded and frappe.utils.flt(computed_native, 0 if doc.currency == "KHR" else 2) != total):
         frappe.throw("Profile split tender totals differ")
     if drawer_change:
         received_khr = 0
@@ -183,7 +201,7 @@ if details.get("profile_split_version") == 2:
             received_khr = received_khr + frappe.utils.flt(received[received_mode]) * (rate if modes[received_mode]["currency"] == "USD" else 1)
         returned_khr = change * (rate if modes[change_mode]["currency"] == "USD" else 1)
         due_khr = total * rate if doc.currency == "USD" else total
-        if abs(received_khr - returned_khr - due_khr) > 0.000001:
+        if abs(received_khr - returned_khr - due_khr) > 0.000001 and not rounded:
             frappe.throw("Drawer change must return the exact native equivalent")
         if opening.get("custom_bcn_cash_snapshot") or net.get(change_mode, 0) >= 0:
             frappe.throw("Invalid drawer change metadata")
@@ -350,3 +368,4 @@ if doc.currency == "KHR" and doc.pos_profile:
             "base": frappe.utils.flt(p.base_amount, 2)} for p in doc.payments if p.amount or p.base_amount]
         if not profile_khr_projection(doc, prior_khr, candidate, rate, profile_khr_invoice_supported):
             frappe.throw("KHR payment would cause a consolidation rounding difference. Change tender amounts or close shift first.")
+

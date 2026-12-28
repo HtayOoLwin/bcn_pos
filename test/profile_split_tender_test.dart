@@ -27,4 +27,16 @@ void main() {
     expect(() => ProfileSplitTender.calculate(tender, selected, 'USD', n('100'),
       n('4100'), 'ABA'), throwsFormatException);
   });
+  test('base-neutral rounded USD change for KHR invoice', () {
+    final cash = {
+      'Cash USD': {'currency': 'USD', 'type': 'Cash', 'account': 'USD'},
+      'Cash KHR': {'currency': 'KHR', 'type': 'Cash', 'account': 'KHR'},
+    };
+    final tender = {'Cash USD': 10, 'Cash KHR': 4500};
+    expect(ProfileSplitTender.calculate(tender, cash, 'KHR', n('45100'),
+      n('4100'), 'Cash USD', allowDrawerChange: true, allowRoundedChange: true), n('0.10'));
+    expect(() => ProfileSplitTender.calculate(tender, cash, 'KHR', n('45100'),
+      n('4100'), 'Cash USD', allowDrawerChange: true), throwsFormatException);
+  });
 }
+
