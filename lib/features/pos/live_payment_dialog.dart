@@ -450,17 +450,19 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       insetPadding: const EdgeInsets.all(16),
       child: SizedBox(
-        width: _split ? 480 : 440,
+        key: const ValueKey('payment-dialog-frame'),
+        width: 440,
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           Container(
-            color: _split ? Colors.white : blue,
-            height: _split ? 46 : 40,
+            key: const ValueKey('payment-dialog-header'),
+            color: blue,
+            height: 40,
             padding: const EdgeInsets.only(left: 12, right: 2),
             child: Row(children: [
               Expanded(child: Text(widget.offline ? 'Offline Payment (F8)' : 'Payment (F8)',
-                style: TextStyle(color: _split ? const Color(0xff0f172a) : Colors.white, fontSize: 17, fontWeight: FontWeight.bold))),
+                style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold))),
               IconButton(tooltip: 'Close', onPressed: () => Navigator.pop(context),
-                icon: Icon(Icons.close, color: _split ? muted : Colors.white, size: 20)),
+                icon: const Icon(Icons.close, color: Colors.white, size: 20)),
             ]),
           ),
           Flexible(child: SingleChildScrollView(
@@ -469,11 +471,9 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
               if (widget.offline) const Padding(padding: EdgeInsets.only(bottom: 8),
                 child: Text('Save payment locally · ERPNext invoice will be created after sync.',
                   style: TextStyle(color: muted, fontSize: 12))),
-              Container(
-                padding: _split ? const EdgeInsets.all(12) : EdgeInsets.zero,
-                decoration: _split ? BoxDecoration(
-                  color: const Color(0xffeff6ff), borderRadius: BorderRadius.circular(10)) : null,
-                child: Row(children: [
+              Row(
+                key: const ValueKey('payment-amount-due'),
+                children: [
                 Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text(widget.customer, maxLines: 1, overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
@@ -482,15 +482,17 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                 const SizedBox(width: 8),
                 Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
                   FittedBox(fit: BoxFit.scaleDown, child: Text(_money(displayAmount(payable, primary), primary),
-                    style: TextStyle(fontSize: 30, color: _split ? blue : green, fontWeight: FontWeight.bold))),
+                    style: const TextStyle(fontSize: 30, color: green, fontWeight: FontWeight.bold))),
                   if (other != null) Text(_money(totalSecondary, other),
                     style: const TextStyle(color: muted, fontSize: 13)),
                 ])),
-              ])),
-              Divider(height: _split ? 16 : 14),
-              if (!_split && _inputs.length > 4)
+              ]),
+              const Divider(height: 14),
+              if (_inputs.length > 4)
                 DropdownButtonFormField<String>(
-                  initialValue: _selectedMode,
+                  key: ValueKey('payment-mode-selector-$_split'),
+                  initialValue: _split ? null : _selectedMode,
+                  hint: const Text('Select payment method'),
                   isExpanded: true,
                   decoration: const InputDecoration(contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 6)),
                   items: [for (final mode in _inputs.keys)
@@ -518,21 +520,16 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                         onSelected: _enabled(mode) ? (_) => _selectMode(mode) : null,
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
                       )),
-                  if (_split && _mixedAvailable) ChoiceChip(
-                    label: Text(_profileAvailable ? 'Split Payment' : 'Split USD / KHR',
-                      style: TextStyle(fontSize: 12, color: _split ? Colors.white : null)),
-                    selected: _split,
-                    selectedColor: blue,
-                    checkmarkColor: Colors.white,
-                    visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-                    onSelected: (_) => _selectSplit()),
                 ]),
-              if (_mixedAvailable && !_split) ...[
+              if (_mixedAvailable) ...[
                 const SizedBox(height: 6),
                 Align(alignment: Alignment.centerLeft, child: ChoiceChip(
-                  label: Text(_profileAvailable ? 'Split Payment' : 'Split USD / KHR'), selected: _split,
+                  key: const ValueKey('payment-split-toggle'),
+                  label: Text(_profileAvailable ? 'Split Payment' : 'Split USD / KHR',
+                    style: TextStyle(color: _split ? Colors.white : null)),
+                  selected: _split,
+                  selectedColor: blue,
+                  checkmarkColor: Colors.white,
                   onSelected: (_) => _selectSplit())),
               ],
               for (final mode in _inputs.keys)
@@ -670,10 +667,10 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                 child: Text(mixedError, style: const TextStyle(color: red, fontSize: 12))),
               const SizedBox(height: 8),
               Container(
-                padding: EdgeInsets.symmetric(horizontal: 10, vertical: _split ? 10 : 8),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                 decoration: BoxDecoration(
                   color: invalid || short || mixedError != null ? const Color(0xfffff2f2) : const Color(0xffeaf6ef),
-                  borderRadius: BorderRadius.circular(_split ? 10 : 6)),
+                  borderRadius: BorderRadius.circular(6)),
                 child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                   Row(children: [
                     Expanded(child: Text(
@@ -726,20 +723,11 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                 style: const TextStyle(fontSize: 13),
               ),
               const SizedBox(height: 8),
-              SizedBox(height: _split ? 44 : 38, child: FilledButton(
+              SizedBox(height: 38, child: FilledButton(
+                key: const ValueKey('payment-complete'),
                 onPressed: canComplete ? complete : null,
-                style: _split ? FilledButton.styleFrom(
-                  backgroundColor: green,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                ) : null,
-                child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                  if (_split) ...[
-                    Icon(widget.offline ? Icons.save_outlined : Icons.print_outlined, size: 18),
-                    const SizedBox(width: 8),
-                  ],
-                  Text(widget.offline ? 'Save Offline Cash' : 'Complete & Print',
-                    style: const TextStyle(fontWeight: FontWeight.w600)),
-                ]),
+                child: Text(widget.offline ? 'Save Offline Cash' : 'Complete & Print',
+                  style: const TextStyle(fontWeight: FontWeight.w600)),
               )),
             ]),
           )),

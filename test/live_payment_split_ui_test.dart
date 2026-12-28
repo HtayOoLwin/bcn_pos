@@ -142,4 +142,30 @@ void main() {
     expect(payload['change_currency'], 'USD');
     expect(payload['change_amount'], 0.5);
   });
+
+  testWidgets('switching to split retains the same dialog shell and actions', (tester) async {
+    await openPayment(tester, onResult: (_) {});
+    final frame = find.byKey(const ValueKey('payment-dialog-frame'));
+    final header = find.byKey(const ValueKey('payment-dialog-header'));
+    final amountDue = find.byKey(const ValueKey('payment-amount-due'));
+    final toggle = find.byKey(const ValueKey('payment-split-toggle'));
+    final complete = find.byKey(const ValueKey('payment-complete'));
+    final frameWidth = tester.getSize(frame).width;
+    final headerSize = tester.getSize(header);
+    final dueSize = tester.getSize(amountDue);
+    final headerColor = tester.widget<Container>(header).color;
+    final dueText = find.descendant(of: amountDue, matching: find.text('៛10,250'));
+    final dueColor = tester.widget<Text>(dueText).style?.color;
+    final actionSize = tester.getSize(complete);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(frame).width, frameWidth);
+    expect(tester.getSize(header), headerSize);
+    expect(tester.getSize(amountDue), dueSize);
+    expect(tester.widget<Container>(header).color, headerColor);
+    expect(tester.widget<Text>(dueText).style?.color, dueColor);
+    expect(tester.getSize(complete), actionSize);
+    expect(find.byKey(const ValueKey('payment-mode-Cash KHR')), findsOneWidget);
+    expect(addPayment, findsOneWidget);
+  });
 }
