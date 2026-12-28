@@ -21,6 +21,14 @@ class KhmerSlipLayout {
   static const itemColumns = [0.36, 0.16, 0.24, 0.24];
   double px(double value) => value * scale;
 
+  // Photo calibration against the actual 80mm ERPNext receipt: the
+  // server/driver renders the body about 40% larger than nominal CSS px.
+  // The company heading needs less enlargement than the body.
+  static const bodyPrintScale = 1.40;
+  static const companyPrintScale = 1.15;
+  double font(double cssSize, {bool company = false}) =>
+      px(cssSize) * (company ? companyPrintScale : bodyPrintScale);
+
   static String quantity(Object qty, Object? uom) {
     final value = Decimal.parse(qty.toString()).toString();
     return '${value.contains('.') ? value : '$value.0'} ${uom ?? ''}'.trim();
@@ -366,13 +374,13 @@ class OfflineReceipt {
       final thanks = i == lines.length - 1;
       final centered = i < 3 || thanks;
       final fontSize = parity
-          ? slip.px(i == 0 ? 15 : total ? 11 : i == 2 ? 8 : 10)
+          ? slip.font(i == 0 ? 15 : total ? 11 : i == 2 ? 7 : i == 5 ? 8 : 10, company: i == 0)
           : total || i == 0 ? size + 3 : size;
       final style = TextStyle(
         color: const ui.Color(0xff000000),
         fontSize: fontSize,
         fontWeight: (parity
-            ? total || i == 0 || itemHeader || thanks
+            ? total || (itemHeader && currency != 'KHR') || thanks
             : total || i < 2 || itemHeader)
             ? ui.FontWeight.bold : ui.FontWeight.normal,
         height: parity ? (i >= 4 && i <= 7 ? 1.5 : 1.35) : null,
@@ -417,8 +425,24 @@ class OfflineReceipt {
           final cellText = itemCell && !itemHeader
               ? KhmerSlipLayout.itemCell(row[j], j, khr: currency == 'KHR')
               : row[j];
+          final availableWidth = cellWidths[j] - 2 * cellPadding;
+          var cellStyle = style;
+          if (itemCell && !itemHeader && j >= 2) {
+            // Prefer the complete amount on one line. Only a large amount
+            // that exceeds this cell is allowed to use a smaller font.
+            final measure = TextPainter(
+              text: TextSpan(text: cellText, style: style),
+              textDirection: ui.TextDirection.ltr,
+            )..layout();
+            final naturalWidth = measure.width;
+            measure.dispose();
+            if (naturalWidth > availableWidth) {
+              cellStyle = style.copyWith(fontSize: fontSize *
+                  (availableWidth / naturalWidth).clamp(0.80, 1.0).toDouble());
+            }
+          }
           final painter = TextPainter(
-            text: TextSpan(text: cellText, style: style),
+            text: TextSpan(text: cellText, style: cellStyle),
             textAlign: centered ? ui.TextAlign.center :
                 j == 0 ? ui.TextAlign.left : ui.TextAlign.right,
             textDirection: ui.TextDirection.ltr,

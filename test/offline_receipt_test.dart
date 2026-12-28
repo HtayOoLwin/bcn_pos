@@ -174,6 +174,8 @@ void main() {
     expect(KhmerSlipLayout.itemColumns, [0.36, 0.16, 0.24, 0.24]);
     expect(layout.px(15) / layout.px(10), closeTo(1.5, 0.0001));
     expect(layout.px(11) / layout.px(10), closeTo(1.1, 0.0001));
+    expect(layout.font(10) / layout.px(10), closeTo(1.40, 0.0001));
+    expect(layout.font(15, company: true) / layout.px(15), closeTo(1.15, 0.0001));
     expect(KhmerSlipLayout.quantity(1, 'Nos'), '1.0 Nos');
     expect(KhmerSlipLayout.quantity(1.25, 'Kg'), '1.25 Kg');
     expect(KhmerSlipLayout.itemCell('1.0 Nos', 1, khr: true), '1.0\nNos');

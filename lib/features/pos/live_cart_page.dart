@@ -1520,6 +1520,10 @@ class _LiveCartPageState extends State<LiveCartPage> {
         '${_catalog.local.cachedCount} cached items · expires: ${date(_catalog.local.validUntil)}',
         if (_syncing) _catalogProgress?.label ?? 'Waiting for first catalog response…',
         if (!_syncing && _catalogSyncError == null && itemsReady) '100% complete',
+        if (_receiptConfig?.data['print_format'] == 'POS Slip - KHR Khmer and USD')
+          _catalog.local.receiptNamesCached
+              ? 'Khmer receipt names: API field cached'
+              : 'Khmer receipt names: refresh with Sync items while online',
         if (_catalogSyncError != null) ...[
           'Last error: $_catalogSyncError',
           if (_catalogProgress != null) 'Last progress: ${_catalogProgress!.label}',
@@ -1947,19 +1951,23 @@ class _LiveCartPageState extends State<LiveCartPage> {
       if (receiptItems is List) {
         for (final raw in receiptItems.whereType<Map>()) {
           final code = raw['item_code']?.toString() ?? '';
-          if (code.isEmpty || (itemNames.containsKey(code) && khmerNames.containsKey(code))) continue;
+          if (code.isEmpty) continue;
           try {
-            final matches = _catalog.local.lookup(code).where((row) => row['item_code'] == code).toList();
-            if (matches.length != 1) continue;
-            final cached = LiveItem.fromMap(matches.single);
+            final cached = _catalog.local.lookupReceiptName(code);
+            if (cached == null) continue;
+            final name = cached['name']?.toString() ?? '';
+            final translated = cached['name_km']?.toString() ?? '';
             final savedName = itemNames[code];
-            if (savedName != null && savedName != cached.name) continue;
-            itemNames.putIfAbsent(code, () => cached.name);
-            if (cached.khmerName.trim().isNotEmpty) khmerNames[code] = cached.khmerName;
+            if (name.isEmpty || (savedName != null && savedName != name)) continue;
+            itemNames.putIfAbsent(code, () => name);
+            if (translated.trim().isNotEmpty) khmerNames[code] = translated;
           } catch (_) {
             // A missing descriptive name must never block durable cash checkout.
           }
         }
+      }
+      if (kDebugMode && _receiptConfig?.data['print_format'] == 'POS Slip - KHR Khmer and USD') {
+        debugPrint('POS_RECEIPT Khmer cache=${_catalog.local.receiptNamesCached} names=${khmerNames.length}/${itemNames.length}');
       }
       payload['local_receipt'] = {
         'company': widget.setup.company,

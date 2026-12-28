@@ -19,6 +19,10 @@ class LocalCatalog {
   bool _ready = false;
   DateTime? _validUntil;
   int _cachedCount = 0;
+  // 0 = pre-translation catalog; 1 = all API rows include the field;
+  // -1 = server response did not include it. No sales data is changed.
+  int _receiptNamesState = 0;
+  bool get receiptNamesCached => ready && _receiptNamesState == 1;
   int get cachedCount => _cachedCount;
   DateTime? get validUntil => _validUntil;
   static const maxAge = Duration(hours: 24);
@@ -40,6 +44,9 @@ class LocalCatalog {
     db.execute('PRAGMA journal_mode=WAL');
     db.execute('PRAGMA busy_timeout=5000');
     db.execute('CREATE TABLE IF NOT EXISTS catalog_meta (scope TEXT PRIMARY KEY, generation TEXT NOT NULL, completed_at INTEGER NOT NULL)');
+    if (!db.select('PRAGMA table_info(catalog_meta)').any((row) => row['name'] == 'receipt_names_state')) {
+      db.execute('ALTER TABLE catalog_meta ADD COLUMN receipt_names_state INTEGER NOT NULL DEFAULT 0');
+    }
     db.execute('CREATE TABLE IF NOT EXISTS catalog_items (scope TEXT NOT NULL, generation TEXT NOT NULL, code TEXT NOT NULL, code_key TEXT NOT NULL, name TEXT NOT NULL, name_key TEXT NOT NULL, uom TEXT NOT NULL, currency TEXT NOT NULL, rate TEXT, prices TEXT NOT NULL, PRIMARY KEY(scope,generation,code))');
     // Non-destructive migration: old cached items remain usable; the next
     // complete sync stores the authoritative Khmer display names.
@@ -49,8 +56,9 @@ class LocalCatalog {
     db.execute('CREATE TABLE IF NOT EXISTS catalog_barcodes (scope TEXT NOT NULL, generation TEXT NOT NULL, barcode TEXT NOT NULL, code TEXT NOT NULL, PRIMARY KEY(scope,generation,barcode,code))');
     db.execute('CREATE INDEX IF NOT EXISTS catalog_code_idx ON catalog_items(scope,generation,code_key)');
     db.execute('CREATE INDEX IF NOT EXISTS catalog_name_idx ON catalog_items(scope,generation,name_key)');
-    final meta = db.select('SELECT completed_at FROM catalog_meta WHERE scope = ?', [_scope]);
+    final meta = db.select('SELECT completed_at, receipt_names_state FROM catalog_meta WHERE scope = ?', [_scope]);
     if (meta.isNotEmpty) {
+      _receiptNamesState = meta.first['receipt_names_state'] as int;
       _validUntil = DateTime.fromMillisecondsSinceEpoch(meta.first['completed_at'] as int).add(maxAge);
       _cachedCount = db.select('SELECT COUNT(*) AS n FROM catalog_items i JOIN catalog_meta m ON i.scope=m.scope AND i.generation=m.generation WHERE m.scope=?', [_scope]).single['n'] as int;
       _ready = true;
@@ -81,7 +89,7 @@ class LocalCatalog {
     String? generation;
     try {
       await open();
-      if (_closed || _db == null || (ready && !force)) return;
+      if (_closed || _db == null || (ready && !force && _receiptNamesState != 0)) return;
       final db = _db!;
       generation = DateTime.now().microsecondsSinceEpoch.toString();
       final started = DateTime.now();
@@ -90,6 +98,7 @@ class LocalCatalog {
       int? total;
       int pages = 0;
       bool done = false;
+      bool hasReceiptNamesField = true;
       while (!done && !_closed) {
         final response = await session.client.get<Map<String, dynamic>>(
           'api/method/bcn_pos_sync_items',
@@ -121,6 +130,7 @@ class LocalCatalog {
                 raw['currency'] != setup.currency || raw['barcodes'] is! List) {
               throw const FormatException('Invalid catalog item.');
             }
+            if (raw['item_name_km'] is! String) hasReceiptNamesField = false;
             final code = raw['item_code'] as String;
             final name = raw['item_name'] as String;
             final rate = raw['price_list_rate'];
@@ -151,8 +161,8 @@ class LocalCatalog {
       if (_closed) return;
       db.execute('BEGIN');
       try {
-        db.execute('INSERT OR REPLACE INTO catalog_meta VALUES (?,?,?)',
-          [_scope, generation, started.millisecondsSinceEpoch]);
+        db.execute('INSERT OR REPLACE INTO catalog_meta(scope,generation,completed_at,receipt_names_state) VALUES (?,?,?,?)',
+          [_scope, generation, started.millisecondsSinceEpoch, hasReceiptNamesField ? 1 : -1]);
         db.execute('DELETE FROM catalog_items WHERE scope=? AND generation<>?', [_scope,generation]);
         db.execute('DELETE FROM catalog_barcodes WHERE scope=? AND generation<>?', [_scope,generation]);
         db.execute('COMMIT');
@@ -163,6 +173,7 @@ class LocalCatalog {
       _ready = true;
       _validUntil = started.add(maxAge);
       _cachedCount = count;
+      _receiptNamesState = hasReceiptNamesField ? 1 : -1;
       warmUpBarcode();
     } catch (_) {
       final db = _db;
@@ -221,6 +232,18 @@ class LocalCatalog {
       }
     }
     return result;
+  }
+
+  /// Exact item identity for archived receipt names; never use a fuzzy
+  /// match (another item's name can equal this code).
+  Map<String, Object?>? lookupReceiptName(String code) {
+    final db = _db;
+    if (!ready || db == null || code.isEmpty) return null;
+    final rows = db.select(
+      'SELECT i.code, i.name, i.name_km FROM catalog_meta m JOIN catalog_items i ON i.scope=m.scope AND i.generation=m.generation WHERE m.scope=? AND i.code=? LIMIT 1',
+      [_scope, code],
+    );
+    return rows.isEmpty ? null : Map<String, Object?>.from(rows.single);
   }
 
   List<Map<String, Object?>> lookup(String term, {bool prefix = false, int offset = 0}) {
