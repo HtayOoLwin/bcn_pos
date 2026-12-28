@@ -10,6 +10,33 @@ import 'package:pdf/widgets.dart' as pw;
 
 import '../printer/printer_service.dart';
 
+/// Geometry of POS Slip - KHR Khmer and USD. CSS pixels are scaled
+/// together with the 74mm HTML slip rather than using arbitrary PDF sizes.
+class KhmerSlipLayout {
+  KhmerSlipLayout(double contentWidth, {required bool narrow})
+      : scale = (narrow ? contentWidth * 1.5 : contentWidth) /
+            (74 * 96 / 25.4);
+
+  final double scale;
+  static const itemColumns = [0.36, 0.16, 0.24, 0.24];
+  double px(double value) => value * scale;
+
+  static String quantity(Object qty, Object? uom) {
+    final value = Decimal.parse(qty.toString()).toString();
+    return '${value.contains('.') ? value : '$value.0'} ${uom ?? ''}'.trim();
+  }
+
+  // Match the narrow KHR item cells of the printed ERPNext reference:
+  // quantity above UOM; currency symbol above the numeric rate/amount.
+  // USD uses the original compact inline value and ordinary wrapping.
+  static String itemCell(String value, int column, {required bool khr}) {
+    if (!khr || column == 0) return value;
+    final separator = value.indexOf(' ');
+    if (separator < 0) return value;
+    return '${value.substring(0, separator)}\n${value.substring(separator + 1)}';
+  }
+}
+
 /// A receipt is always derived from the durable checkout snapshot, never
 /// from current cart prices or a fresh exchange rate.
 class OfflineReceipt {
@@ -137,10 +164,9 @@ class OfflineReceipt {
         final name = names[code]?.toString().trim() ?? '';
         final translated = translations[code]?.toString().trim() ?? '';
         final displayName = km && translated.isNotEmpty ? translated : name.isNotEmpty ? name : code;
-        final free = _number(row['rate']) == Decimal.zero && _number(row['amount']) == Decimal.zero;
         lines.add([
-          '$displayName${free ? ' - FREE' : ''}',
-          '${_number(row['qty'])} ${row['uom'] ?? ''}',
+          displayName,
+          KhmerSlipLayout.quantity(row['qty'], row['uom']),
           cash(row['rate'], currency),
           cash(row['amount'], currency),
         ]);
@@ -254,8 +280,9 @@ class OfflineReceipt {
     final width = narrow ? 384 : 576;
     final parity = matchesKhmerSlip;
     final padding = narrow ? 8.0 : 12.0;
-    final size = parity ? (narrow ? 18.0 : 21.0) : (narrow ? 18.0 : 22.0);
+    final size = narrow ? 18.0 : 22.0;
     final contentWidth = width - 2 * padding;
+    final slip = KhmerSlipLayout(contentWidth, narrow: narrow);
     const maxHeight = 2000.0;
     final doc = pw.Document();
     var recorder = ui.PictureRecorder();
@@ -311,60 +338,98 @@ class OfflineReceipt {
         codec?.dispose();
       }
     }
+    var seenItemHeader = false;
     for (var i = 0; i < lines.length; i++) {
       final row = lines[i];
       if (parity && row.length == 1 && row.first == '---') {
-        if (y + 14 + padding > maxHeight && y > padding) await finishPage();
-        final rule = ui.Paint()..color = const ui.Color(0xff777777)..strokeWidth = 1.4;
-        for (double x = padding; x < width - padding; x += 12) {
-          final end = (x + 7).clamp(padding, width - padding).toDouble();
-          canvas.drawLine(ui.Offset(x, y + 4), ui.Offset(end, y + 4), rule);
+        final ruleHeight = slip.px(13); // 6px margin + 1px border + 6px margin
+        if (y + ruleHeight + padding > maxHeight && y > padding) await finishPage();
+        final rule = ui.Paint()
+          ..color = const ui.Color(0xff777777)
+          ..strokeWidth = slip.px(1);
+        for (double x = padding; x < width - padding; x += slip.px(6)) {
+          final end = (x + slip.px(3.5)).clamp(padding, width - padding).toDouble();
+          canvas.drawLine(ui.Offset(x, y + slip.px(6.5)),
+              ui.Offset(end, y + slip.px(6.5)), rule);
         }
-        y += 14;
+        y += ruleHeight;
         continue;
       }
       final total = row.first.startsWith('TOTAL ') ||
-          (parity && const ['សរុបជា រៀល (KHR)', 'សរុបជាដុល្លារអាមេរិក (USD)',
-            'សរុបត្រូវបង់ (KHR)', 'ត្រូវបង់ (USD)', 'Grand Total', 'Total Payable'].contains(row.first));
+          (parity && row.length == 2 &&
+            const ['សរុបជា រៀល (KHR)', 'សរុបជាដុល្លារអាមេរិក (USD)',
+              'សរុបត្រូវបង់ (KHR)', 'ត្រូវបង់ (USD)', 'Grand Total', 'Total Payable'].contains(row.first));
       final itemHeader = (row.length == 3 && row.first == 'Qty / UOM') ||
-          (parity && row.length == 4 && (row.first == 'ទំនិញ' || row.first == 'Item'));
-      final centered = i < 3 || i == lines.length - 1;
-      final fractions = switch (row.length) {
-        4 => [0.36, 0.16, 0.24, 0.24],
-        3 => [0.32, 0.33, 0.35],
-        2 => parity ? [0.64, 0.36] : [0.53, 0.47],
-        _ => [1.0],
+          (parity && row.length == 4 && !seenItemHeader);
+      if (itemHeader) seenItemHeader = true;
+      final itemCell = parity && row.length == 4;
+      final thanks = i == lines.length - 1;
+      final centered = i < 3 || thanks;
+      final fontSize = parity
+          ? slip.px(i == 0 ? 15 : total ? 11 : i == 2 ? 8 : 10)
+          : total || i == 0 ? size + 3 : size;
+      final style = TextStyle(
+        color: const ui.Color(0xff000000),
+        fontSize: fontSize,
+        fontWeight: (parity
+            ? total || i == 0 || itemHeader || thanks
+            : total || i < 2 || itemHeader)
+            ? ui.FontWeight.bold : ui.FontWeight.normal,
+        height: parity ? (i >= 4 && i <= 7 ? 1.5 : 1.35) : null,
+        fontFamily: parity ? 'Noto Sans Khmer' : null,
+        fontFamilyFallback: const [
+          'Khmer OS System', 'Khmer UI', 'Noto Sans Khmer', 'Leelawadee UI', 'Noto Sans Myanmar',
+        ],
+      );
+      // The HTML totals use flex/space-between, not fixed-width columns.
+      // Measure the amount so the label can occupy the remaining space.
+      final flexGap = parity && row.length == 2 ? slip.px(4) : 0.0;
+      var rightWidth = contentWidth * 0.36;
+      if (parity && row.length == 2) {
+        final measure = TextPainter(
+          text: TextSpan(text: row[1], style: style),
+          textDirection: ui.TextDirection.ltr,
+          maxLines: 1,
+        )..layout();
+        rightWidth = measure.width.ceilToDouble().clamp(
+            contentWidth * 0.20, contentWidth * 0.55).toDouble();
+        measure.dispose();
+      }
+      final cellWidths = switch (row.length) {
+        4 => KhmerSlipLayout.itemColumns.map((f) => contentWidth * f).toList(),
+        3 => [0.32, 0.33, 0.35].map((f) => contentWidth * f).toList(),
+        2 => parity
+            ? [contentWidth - rightWidth - flexGap, rightWidth]
+            : [contentWidth * 0.53, contentWidth * 0.47],
+        _ => [contentWidth],
       };
+      final cellPadding = itemCell ? slip.px(1) : parity ? 0.0 : 1.5;
+      final topGap = parity
+          ? slip.px(itemCell ? 2 : thanks ? 9 : row.length == 2 ? 3 : 0)
+          : 0.0;
+      final bottomGap = parity
+          ? slip.px(itemCell ? 2 : i == 0 ? 3 : 0)
+          : itemHeader || total ? 10.0 : 5.0;
       final painters = <TextPainter>[];
       var height = 0.0;
       try {
         for (var j = 0; j < row.length; j++) {
+          final cellText = itemCell && !itemHeader
+              ? KhmerSlipLayout.itemCell(row[j], j, khr: currency == 'KHR')
+              : row[j];
           final painter = TextPainter(
-            text: TextSpan(
-              text: row[j],
-              style: TextStyle(
-                color: const ui.Color(0xff000000),
-                fontSize: parity && i == 0 ? size * 1.5 : total || i == 0 ? size + 3 : size,
-                fontWeight: total || i < 2 || itemHeader || (parity && i == lines.length - 1)
-                    ? ui.FontWeight.bold : ui.FontWeight.normal,
-                fontFamily: parity ? 'Noto Sans Khmer' : null,
-                fontFamilyFallback: const [
-                  'Khmer OS System', 'Khmer UI', 'Noto Sans Khmer', 'Leelawadee UI', 'Noto Sans Myanmar',
-                ],
-              ),
-            ),
+            text: TextSpan(text: cellText, style: style),
             textAlign: centered ? ui.TextAlign.center :
                 j == 0 ? ui.TextAlign.left : ui.TextAlign.right,
             textDirection: ui.TextDirection.ltr,
           )..layout(
-            minWidth: contentWidth * fractions[j] - 3,
-            maxWidth: contentWidth * fractions[j] - 3,
+            minWidth: cellWidths[j] - 2 * cellPadding,
+            maxWidth: cellWidths[j] - 2 * cellPadding,
           );
           painters.add(painter);
           if (painter.height > height) height = painter.height;
         }
-        final gap = parity ? (total ? 5.0 : 3.0) : itemHeader || total ? 10.0 : 5.0;
-        if (y + height + gap + padding > maxHeight && y > padding) {
+        if (y + height + topGap + bottomGap + padding > maxHeight && y > padding) {
           await finishPage();
         }
         if (!parity && (itemHeader || total)) {
@@ -375,10 +440,10 @@ class OfflineReceipt {
         }
         var x = padding;
         for (var j = 0; j < painters.length; j++) {
-          painters[j].paint(canvas, ui.Offset(x, y));
-          x += contentWidth * fractions[j];
+          painters[j].paint(canvas, ui.Offset(x + (parity ? cellPadding : 0), y + topGap));
+          x += cellWidths[j] + flexGap;
         }
-        y += height + gap;
+        y += height + topGap + bottomGap;
       } finally {
         for (final painter in painters) {
           painter.dispose();

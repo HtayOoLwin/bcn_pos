@@ -144,7 +144,7 @@ void main() {
     final receipt = OfflineReceipt(payload, company: 'Fallback');
     expect(receipt.matchesKhmerSlip, isTrue);
     expect(receipt.receiptLines, contains(equals(['ទំនិញ', 'ចំនួន', 'តម្លៃ', 'សរុប'])));
-    expect(receipt.receiptLines, contains(equals(['ផ្លែប៉ោម', '2 Nos', '៛ 3,100.00', '៛ 6,200.00'])));
+    expect(receipt.receiptLines, contains(equals(['ផ្លែប៉ោម', '2.0 Nos', '៛ 3,100.00', '៛ 6,200.00'])));
     expect(receipt.receiptLines, contains(equals(['សរុបជា រៀល (KHR)', '៛ 6,200.00'])));
     expect(receipt.receiptLines, contains(equals(['សរុបជាដុល្លារអាមេរិក (USD)', r'$ 1.51'])));
     expect(receipt.receiptLines, contains(equals(['អាប់ប្រាក់', '៛ 800.00'])));
@@ -154,7 +154,7 @@ void main() {
   test('configured USD slip stays English and preserves native change', () {
     final lines = OfflineReceipt(configuredSale('USD'), company: 'Fallback').receiptLines;
     expect(lines, contains(equals(['Item', 'Qty', 'Rate', 'Amount'])));
-    expect(lines, contains(equals(['Apple', '2 Nos', r'$ 1.25', r'$ 2.50'])));
+    expect(lines, contains(equals(['Apple', '2.0 Nos', r'$ 1.25', r'$ 2.50'])));
     expect(lines, contains(equals(['Grand Total', r'$ 2.50'])));
     expect(lines, contains(equals(['Change', r'$ 0.50'])));
   });
@@ -164,9 +164,22 @@ void main() {
     (payload['local_receipt'] as Map).remove('item_names_km');
     final lines = OfflineReceipt(payload, company: 'Fallback', copy: true,
       linkedInvoice: 'POS-INV-1').receiptLines;
-    expect(lines, contains(equals(['Apple', '2 Nos', '៛ 3,100.00', '៛ 6,200.00'])));
+    expect(lines, contains(equals(['Apple', '2.0 Nos', '៛ 3,100.00', '៛ 6,200.00'])));
     expect(lines, contains(equals(['វិក្កយបត្រ: POS-INV-1'])));
     expect(lines, contains(equals(['វិក្កយបត្រ POS · OFFLINE - COPY'])));
+  });
+
+  test('configured layout follows CSS proportions and reference KHR cells', () {
+    final layout = KhmerSlipLayout(552, narrow: false);
+    expect(KhmerSlipLayout.itemColumns, [0.36, 0.16, 0.24, 0.24]);
+    expect(layout.px(15) / layout.px(10), closeTo(1.5, 0.0001));
+    expect(layout.px(11) / layout.px(10), closeTo(1.1, 0.0001));
+    expect(KhmerSlipLayout.quantity(1, 'Nos'), '1.0 Nos');
+    expect(KhmerSlipLayout.quantity(1.25, 'Kg'), '1.25 Kg');
+    expect(KhmerSlipLayout.itemCell('1.0 Nos', 1, khr: true), '1.0\nNos');
+    expect(KhmerSlipLayout.itemCell('៛ 3,100.00', 2, khr: true), '៛\n3,100.00');
+    expect(KhmerSlipLayout.itemCell(r'$ 1.25', 2, khr: false), r'$ 1.25');
+    expect(KhmerSlipLayout.itemCell('Long item name', 0, khr: true), 'Long item name');
   });
 
   test('configured renderer creates both paper widths', () async {
