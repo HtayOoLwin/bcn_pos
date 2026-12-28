@@ -93,8 +93,11 @@ outside this phase. No stock reservation is made offline.
   press F10. Print failure does not reverse or repeat payment.
 - F10 reprints the most recent receipt; after restarting and reopening the
   current shift, the latest local receipt can be restored from SQLite.
-  Pending Sales also has a reprint button for each saved sale, including
-  old sales without item names (item codes are shown instead).
+  Pending Sales also has a reprint button for each pending sale. F9 History
+  lists the latest 100 local receipts in the current shift, including synced
+  sales. Reprints use the saved payload, with a linked POS Invoice reference
+  when SQLite has a verified sync result. Older sales without saved item names
+  continue to show item codes. New receipts also record cashier and shift.
 - Receipts use the original snapshot quantities, rates, free-item rows,
   amounts, tax/discount, currency, actual tender and change. They are labeled
   local payment records, not ERPNext invoices, and use the full request UUID.

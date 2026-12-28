@@ -110,8 +110,35 @@ class OfflineSaleStore {
     final db = await _open();
     try {
       final rows = db.select(
-        'SELECT request_id,payload,status FROM offline_sales WHERE scope=? AND opening_entry=? ORDER BY created_at DESC,request_id DESC LIMIT 1',
+        'SELECT request_id,payload,status,invoice_name FROM offline_sales WHERE scope=? AND opening_entry=? ORDER BY created_at DESC,request_id DESC LIMIT 1',
         [_scope, opening]);
+      return rows.isEmpty ? null : Map<String, dynamic>.from(rows.single);
+    } finally {
+      db.close();
+    }
+  }
+
+  /// Current-shift history also includes synced receipts, without affecting
+  /// the pending-sale count or checkout eligibility.
+  Future<List<Map<String, dynamic>>> receiptHistory() async {
+    final opening = setup.openingEntry;
+    if (opening == null) return [];
+    final db = await _open();
+    try {
+      return db.select(
+        'SELECT request_id,payload,status,invoice_name,created_at FROM offline_sales WHERE scope=? AND opening_entry=? ORDER BY created_at DESC,request_id DESC LIMIT 100',
+        [_scope, opening]).map((row) => Map<String, dynamic>.from(row)).toList();
+    } finally {
+      db.close();
+    }
+  }
+
+  Future<Map<String, dynamic>?> receiptById(String id) async {
+    final db = await _open();
+    try {
+      final rows = db.select(
+        'SELECT request_id,payload,status,invoice_name FROM offline_sales WHERE scope=? AND request_id=?',
+        [_scope, id]);
       return rows.isEmpty ? null : Map<String, dynamic>.from(rows.single);
     } finally {
       db.close();

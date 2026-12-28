@@ -77,6 +77,37 @@ void main() {
         throwsFormatException);
   });
 
+  test('local copy includes saved cashier and synced invoice reference', () {
+    final payload = sale('KHR')..['opening_entry'] = 'OPEN-1';
+    (payload['local_receipt'] as Map)['cashier'] = 'Cashier A';
+    final lines = OfflineReceipt(payload, company: 'Fallback', copy: true,
+      linkedInvoice: 'POS-INV-1').receiptLines;
+    expect(lines, contains(equals(['OFFLINE CASH RECEIPT - COPY'])));
+    expect(lines, contains(equals(['Synced POS Invoice: POS-INV-1'])));
+    expect(lines, contains(equals(['Cashier: Cashier A'])));
+    expect(lines, contains(equals(['Shift: OPEN-1'])));
+    expect(lines, contains(equals(['TOTAL KHR', '6,200'])));
+  });
+
+  test('profile split prints named payment currency and rejects wrong change unit', () {
+    final payload = sale('USD')
+      ..['tenders'] = jsonEncode({'Till': 1.50, 'Riel cash': 4500})
+      ..['expected_modes'] = jsonEncode({
+        'Till': {'currency': 'USD', 'type': 'Cash', 'account': 'USD'},
+        'Riel cash': {'currency': 'KHR', 'type': 'Cash', 'account': 'KHR'},
+      })
+      ..['change_mode'] = 'Riel cash'
+      ..['change_currency'] = 'KHR'
+      ..['change_amount'] = 400;
+    final lines = OfflineReceipt(payload, company: 'Fallback').receiptLines;
+    expect(lines, contains(equals(['Received (Till) USD', '1.50'])));
+    expect(lines, contains(equals(['Received (Riel cash) KHR', '4,500'])));
+    expect(lines, contains(equals(['Change KHR', '400'])));
+    payload['change_currency'] = 'USD';
+    expect(() => OfflineReceipt(payload, company: 'Fallback').receiptLines,
+      throwsFormatException);
+  });
+
   test('creates local PDF for both paper widths', () async {
     for (final paper in [58, 80]) {
       final receipt = OfflineReceipt(sale('KHR'), company: 'Fallback');

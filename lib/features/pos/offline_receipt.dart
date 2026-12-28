@@ -13,11 +13,14 @@ import '../printer/printer_service.dart';
 /// A receipt is always derived from the durable checkout snapshot, never
 /// from current cart prices or a fresh exchange rate.
 class OfflineReceipt {
-  OfflineReceipt(this.payload, {required this.company, this.copy = false});
+  OfflineReceipt(this.payload, {required this.company, this.copy = false,
+    this.linkedInvoice});
 
   final Map<String, dynamic> payload;
   final String company;
   final bool copy;
+  /// Only supplied from the verified local sync record, never inferred.
+  final String? linkedInvoice;
 
   static Map<String, dynamic> _map(Object? raw) {
     if (raw is String) raw = jsonDecode(raw);
@@ -46,10 +49,15 @@ class OfflineReceipt {
     final dynamicModes = payload['expected_modes'] == null ? null : _map(payload['expected_modes']);
     if ((currency != 'KHR' && currency != 'USD') ||
         payable != _number(payload['expected_total']) || payable <= Decimal.zero ||
-        tenders.isEmpty) {
+        tenders.isEmpty || !const ['USD', 'KHR'].contains(changeCurrency) ||
+        change < Decimal.zero) {
       throw const FormatException('Stored receipt payment amounts do not match.');
     }
     if (dynamicModes != null) {
+      final changeMode = payload['change_mode']?.toString() ?? '';
+      if (change > Decimal.zero && dynamicModes[changeMode]?['currency'] != changeCurrency) {
+        throw const FormatException('Stored change currency does not match payment method.');
+      }
       if (ProfileSplitTender.manual(dynamicModes) && payload['manual_confirmed'] != 1 ||
           ProfileSplitTender.calculate(tenders, dynamicModes, currency, payable,
             _number(payload['expected_rate']), payload['change_mode']?.toString() ?? '') != change) {
@@ -86,8 +94,14 @@ class OfflineReceipt {
       ['OFFLINE ${dynamicModes != null ? "PAYMENT" : "CASH"} RECEIPT${copy ? " - COPY" : ""}'],
       ['Local payment record - not an ERPNext invoice'],
       ['Request: $id'],
+      if (linkedInvoice != null && linkedInvoice!.trim().isNotEmpty)
+        ['Synced POS Invoice: $linkedInvoice'],
       ['${payload["posting_date"]}  ${payload["posting_time"]}'],
       ['POS: ${payload["pos_profile"]}'],
+      if (local['cashier']?.toString().trim().isNotEmpty == true)
+        ['Cashier: ${local["cashier"]}'],
+      if (payload['opening_entry']?.toString().trim().isNotEmpty == true)
+        ['Shift: ${payload["opening_entry"]}'],
       ['Customer: ${local["customer_name"] ?? payload["customer"]}'],
       ['Currency: $currency'],
       ['Qty / UOM', 'Rate', 'Amount'],
@@ -119,10 +133,16 @@ class OfflineReceipt {
     if (rounding != Decimal.zero) {
       lines.add(['Rounding', money(rounding)]);
     }
+    final receivedLines = <List<String>>[];
+    for (final entry in tenders.entries) {
+      final unit = dynamicModes != null ? dynamicModes[entry.key]['currency'].toString()
+          : mixed ? entry.key.substring(entry.key.length - 3) : currency;
+      final label = 'Received (${entry.key})';
+      receivedLines.add([entry.key.endsWith(' $unit') ? label : '$label $unit', money(entry.value, unit)]);
+    }
     lines.addAll([
       ['TOTAL $currency', money(payable)],
-      for (final entry in tenders.entries)
-        ['Received (${entry.key})', money(entry.value, dynamicModes != null ? dynamicModes[entry.key]['currency'].toString() : mixed ? entry.key.substring(entry.key.length - 3) : currency)],
+      ...receivedLines,
       ['Change $changeCurrency', money(change, changeCurrency)],
       if (mixed || dynamicModes != null) ['Rate USD/KHR', payload['expected_rate'].toString()],
       ['Thank you'],
@@ -176,6 +196,7 @@ class OfflineReceipt {
     for (var i = 0; i < lines.length; i++) {
       final row = lines[i];
       final total = row.first.startsWith('TOTAL ');
+      final itemHeader = row.length == 3 && row.first == 'Qty / UOM';
       final centered = i < 3 || i == lines.length - 1;
       final fractions = switch (row.length) {
         3 => [0.32, 0.33, 0.35],
@@ -192,7 +213,7 @@ class OfflineReceipt {
               style: TextStyle(
                 color: const ui.Color(0xff000000),
                 fontSize: total || i == 0 ? size + 3 : size,
-                fontWeight: total || i < 2 || i == 8
+                fontWeight: total || i < 2 || itemHeader
                     ? ui.FontWeight.bold : ui.FontWeight.normal,
                 fontFamilyFallback: const [
                   'Khmer UI', 'Noto Sans Khmer', 'Leelawadee UI', 'Noto Sans Myanmar',
@@ -209,11 +230,11 @@ class OfflineReceipt {
           painters.add(painter);
           if (painter.height > height) height = painter.height;
         }
-        final gap = i == 8 || total ? 10.0 : 5.0;
+        final gap = itemHeader || total ? 10.0 : 5.0;
         if (y + height + gap + padding > maxHeight && y > padding) {
           await finishPage();
         }
-        if (i == 8 || total) {
+        if (itemHeader || total) {
           canvas.drawLine(ui.Offset(padding, y + 1),
               ui.Offset(width - padding, y + 1),
               ui.Paint()..color = const ui.Color(0xff000000));
