@@ -23,6 +23,8 @@ import 'live_payment_service.dart';
 import 'offline_checkout_service.dart';
 import 'mixed_cash_tender.dart';
 import 'offline_receipt.dart';
+import 'offline_receipt_config.dart';
+import 'dart:typed_data';
 import 'offline_price_book.dart';
 import 'offline_data_dialog.dart';
 import 'offline_sync_progress.dart';
@@ -220,6 +222,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
       if (previous != 'Online' || (_pricingWanted.isNotEmpty && !_pricingSyncing)) {
         _queueOfflinePricing(includePresets: true);
       }
+      if (previous != 'Online') unawaited(_syncReceiptConfig());
       if (previous != 'Online' || !_customerService.cacheReady) {
         unawaited(_syncCustomers());
       }
@@ -473,6 +476,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
   void initState() {
     super.initState();
     widget.session.client.interceptors.add(_testNetworkGuard);
+    unawaited(_restoreReceiptConfig());
     if (_closeRequired) {
       _checkConnection();
       _connectionTimer = Timer.periodic(const Duration(seconds: 10), (_) => _checkConnection());
@@ -1250,6 +1254,9 @@ class _LiveCartPageState extends State<LiveCartPage> {
   }
 
   late final _offlineCheckout = OfflineCheckoutService(widget.session, widget.setup);
+  OfflineReceiptConfig? _receiptConfig;
+  bool _receiptConfigSyncing = false;
+  String? _receiptConfigError;
   late final _offlinePrices = OfflinePriceBookService(widget.session, widget.setup);
   final _pricingWanted = <(String, String)>{};
   final _pricingForce = <(String, String)>{};
@@ -1444,6 +1451,35 @@ class _LiveCartPageState extends State<LiveCartPage> {
     return result.issue ?? 'Cart price ready';
   }
 
+  Future<void> _restoreReceiptConfig() async {
+    try {
+      final data = await _offlineCheckout.store.readReceiptConfig();
+      if (mounted && _receiptConfig == null && data != null &&
+          OfflineReceiptConfig.validFor(data, widget.setup)) {
+        setState(() => _receiptConfig = OfflineReceiptConfig(Map.unmodifiable(data)));
+      }
+    } catch (error) {
+      if (mounted && _receiptConfig == null) setState(() => _receiptConfigError = _diagnosticError(error));
+    }
+  }
+
+  Future<void> _syncReceiptConfig() async {
+    if (!mounted || _receiptConfigSyncing || _connectionStatus != 'Online') return;
+    setState(() => _receiptConfigSyncing = true);
+    try {
+      final config = await OfflineReceiptConfig.fetch(widget.session, widget.setup);
+      await _offlineCheckout.store.saveReceiptConfig(config.data);
+      if (mounted) setState(() {
+        _receiptConfig = config;
+        _receiptConfigError = null;
+      });
+    } catch (error) {
+      if (mounted) setState(() => _receiptConfigError = _diagnosticError(error));
+    } finally {
+      if (mounted) setState(() => _receiptConfigSyncing = false);
+    }
+  }
+
   List<OfflineDataCheck> _offlineDataChecks() {
     final ready = OfflineDataStatus.ready;
     final missing = OfflineDataStatus.missing;
@@ -1502,6 +1538,23 @@ class _LiveCartPageState extends State<LiveCartPage> {
         _exchange == null ? (_exchangeError ?? 'Not loaded') : '1 USD = ${_exchange!.usdToKhr} KHR',
         _exchangeLoading ? syncing : _exchange != null ? ready : missing),
     ];
+
+    final receiptConfig = _receiptConfig?.data;
+    checks.add(OfflineDataCheck('Receipt print configuration',
+      <String>[
+        if (receiptConfig == null) 'Not synced · local default receipt remains available'
+        else ...[
+          'ERPNext format: ${receiptConfig['print_format']}',
+          'Format revision: ${receiptConfig['format_revision']?.toString().isNotEmpty == true ? receiptConfig['format_revision'] : 'Standard / not reported'}',
+          'Synced: ${date(DateTime.tryParse(receiptConfig['synced_at'].toString()))}',
+          'Local renderer: BCN thermal v1 (not ERPNext Jinja)',
+          if (receiptConfig['logo_base64'] != null) 'Company logo cached',
+          if (receiptConfig['logo_warning'] != null) receiptConfig['logo_warning'].toString(),
+        ],
+        if (_receiptConfigError != null) 'Last error: $_receiptConfigError',
+      ].join('\\n'),
+      _receiptConfigSyncing ? syncing : receiptConfig == null ? missing :
+        _receiptConfigError != null || receiptConfig['logo_warning'] != null ? warning : ready));
 
     final scopes = <(String, String)>{(customer, currency), ('Walk In USD', 'USD'), ('Walk In KHR', 'KHR')};
     for (final scope in scopes) {
@@ -1631,12 +1684,13 @@ class _LiveCartPageState extends State<LiveCartPage> {
   }
 
   bool get _canSyncOfflineData => mounted && !_busy && _connectionStatus == 'Online' &&
-      !_pricingSyncing && !_customerSyncing && !_syncing && !_exchangeLoading;
+      !_pricingSyncing && !_customerSyncing && !_syncing && !_exchangeLoading && !_receiptConfigSyncing;
 
   void _syncOfflineData() {
     if (!_canSyncOfflineData) return;
     unawaited(_syncCatalog());
     unawaited(_syncCustomers(force: true));
+    unawaited(_syncReceiptConfig());
     unawaited(_loadExchange());
     _queueOfflinePricing(includePresets: true);
     if (_cart.isNotEmpty) unawaited(_prepareOfflineQuote(_previewRevision));
@@ -1886,6 +1940,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
         'company': widget.setup.company,
         'customer_name': _customer.name,
         'cashier': widget.session.fullName,
+        if (_receiptConfig != null) 'receipt_config': _receiptConfig!.data,
         'item_names': {for (final line in _cart) line.item.code: line.item.name},
       };
       try {
@@ -2011,6 +2066,14 @@ class _LiveCartPageState extends State<LiveCartPage> {
     try {
       final settings = await ReceiptPrinterSettings.load();
       if (!settings.autoPrint) {
+        if (receipt['offline_payload'] is Map) {
+          try {
+            await _archivedOfflineReceiptPdf(receipt, settings);
+          } catch (error) {
+            debugPrint('Offline PDF archive: $error');
+            if (mounted) _showSearchError('Offline payment saved; receipt PDF archive failed. Use F10 to retry.');
+          }
+        }
         debugPrint('POS receipt: auto print disabled; use F10.');
         return null;
       }
@@ -2108,16 +2171,47 @@ class _LiveCartPageState extends State<LiveCartPage> {
     }
   }
 
+  Future<Uint8List> _archivedOfflineReceiptPdf(Map<String, dynamic> receipt,
+      ReceiptPrinterSettings settings) async {
+    final payload = Map<String, dynamic>.from(receipt['offline_payload'] as Map);
+    final id = payload['request_id'] as String;
+    final copy = receipt['copy'] == true;
+    final linked = receipt['linked_invoice']?.toString();
+    final variant = copy ? 'copy:${linked ?? ''}' : 'original';
+    final paper = settings.paper == 58 ? 58 : 80;
+    final store = _offlineCheckout.store;
+    final saved = await store.readReceiptPdf(id, paper, variant);
+    if (saved != null) return saved;
+    final bytes = await OfflineReceipt(payload, company: widget.setup.company,
+      copy: copy, linkedInvoice: linked).buildPdf(settings);
+    await store.saveReceiptPdf(id, paper, variant, bytes);
+    return await store.readReceiptPdf(id, paper, variant) ?? bytes;
+  }
+
   Future<String?> _attemptReceiptPrint(Map<String, dynamic> receipt) async {
     try {
       debugPrint('POS receipt: printing ${receipt['name']} format=${receipt['print_format']}');
       final payload = receipt['offline_payload'];
-      final accepted = payload is Map
-          ? await OfflineReceipt(Map<String, dynamic>.from(payload),
-              company: widget.setup.company, copy: receipt['copy'] == true,
-               linkedInvoice: receipt['linked_invoice']?.toString())
-              .print(await ReceiptPrinterSettings.load())
-          : await _paymentService.printReceipt(receipt);
+      bool accepted;
+      if (payload is Map) {
+        final settings = await ReceiptPrinterSettings.load();
+        Uint8List bytes;
+        try {
+          bytes = await _archivedOfflineReceiptPdf(receipt, settings);
+        } catch (error) {
+          // The paid sale is durable. An archive failure must not stop
+          // printing a fresh receipt from the same immutable snapshot.
+          debugPrint('Receipt archive unavailable: $error');
+          if (mounted) _showSearchError('PDF archive unavailable; printing from saved sale.');
+          bytes = await OfflineReceipt(Map<String, dynamic>.from(payload),
+            company: widget.setup.company, copy: receipt['copy'] == true,
+            linkedInvoice: receipt['linked_invoice']?.toString()).buildPdf(settings);
+        }
+        accepted = await ReceiptPrinterService.printPdf(bytes,
+          'Offline receipt ${receipt['name']}', settings, preserveWidth: true);
+      } else {
+        accepted = await _paymentService.printReceipt(receipt);
+      }
       if (accepted) return null;
       return 'Printer did not accept the print job.';
     } catch (error) {

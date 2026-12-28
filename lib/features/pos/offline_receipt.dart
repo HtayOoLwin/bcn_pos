@@ -33,6 +33,15 @@ class OfflineReceipt {
   String get id => payload['request_id'].toString();
   String get currency => payload['expected_currency'].toString();
 
+  Map get receiptConfig {
+    final local = payload['local_receipt'];
+    final config = local is Map ? local['receipt_config'] : null;
+    return config is Map && config['version'] == 1 &&
+        config['renderer'] == 'bcn_thermal_v1' &&
+        config['company'] == local['company'] && config['pos_profile'] == payload['pos_profile']
+      ? config : const {};
+  }
+
   /// Exposed as text for tests and layout; the recorded transaction currency
   /// and values are never converted to the company currency for the receipt.
   List<List<String>> get receiptLines {
@@ -90,9 +99,12 @@ class OfflineReceipt {
       throw const FormatException('Missing stored receipt items or taxes.');
     }
     final lines = <List<String>>[
-      [local['company']?.toString() ?? company],
+      [receiptConfig['company_name']?.toString() ?? local['company']?.toString() ?? company],
       ['OFFLINE ${dynamicModes != null ? "PAYMENT" : "CASH"} RECEIPT${copy ? " - COPY" : ""}'],
       ['Local payment record - not an ERPNext invoice'],
+      for (final field in ['phone', 'email', 'website', 'tax_id'])
+        if (receiptConfig[field]?.toString().trim().isNotEmpty == true)
+          ['${field == 'tax_id' ? 'Tax ID' : field == 'phone' ? 'Tel' : field == 'email' ? 'Email' : 'Web'}: ${receiptConfig[field]}'],
       ['Request: $id'],
       if (linkedInvoice != null && linkedInvoice!.trim().isNotEmpty)
         ['Synced POS Invoice: $linkedInvoice'],
@@ -193,6 +205,27 @@ class OfflineReceipt {
     }
 
     final lines = receiptLines;
+    final logo = receiptConfig['logo_base64'];
+    if (logo is String && logo.length <= 700000) {
+      ui.Codec? codec;
+      ui.Image? image;
+      try {
+        codec = await ui.instantiateImageCodec(base64Decode(logo),
+          targetWidth: (contentWidth / 2).round());
+        image = (await codec.getNextFrame()).image;
+        final scale = (100.0 / image.height).clamp(0.0, 1.0).toDouble();
+        final w = image.width * scale, h = image.height * scale;
+        canvas.drawImageRect(image, ui.Rect.fromLTWH(0, 0,
+          image.width.toDouble(), image.height.toDouble()),
+          ui.Rect.fromLTWH((width - w) / 2, y, w, h), ui.Paint());
+        y += h + 8;
+      } catch (_) {
+        // Corrupt/unsupported historic logos must not prevent cash receipt print.
+      } finally {
+        image?.dispose();
+        codec?.dispose();
+      }
+    }
     for (var i = 0; i < lines.length; i++) {
       final row = lines[i];
       final total = row.first.startsWith('TOTAL ');

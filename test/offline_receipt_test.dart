@@ -108,6 +108,22 @@ void main() {
       throwsFormatException);
   });
 
+  test('receipt prints original saved branding, never another profile config', () {
+    final payload = sale('KHR');
+    final local = payload['local_receipt'] as Map;
+    local['receipt_config'] = {
+      'version': 1, 'renderer': 'bcn_thermal_v1',
+      'company': 'Super Duper', 'pos_profile': 'Shop2',
+      'company_name': 'Original Store', 'phone': '12345', 'tax_id': 'TAX-1',
+    };
+    final receipt = OfflineReceipt(payload, company: 'Changed name', copy: true);
+    expect(receipt.receiptLines.first, ['Original Store']);
+    expect(receipt.receiptLines, contains(equals(['Tel: 12345'])));
+    expect(receipt.receiptLines, contains(equals(['Tax ID: TAX-1'])));
+    (local['receipt_config'] as Map)['pos_profile'] = 'Shop3';
+    expect(receipt.receiptLines.first, ['Super Duper']);
+  });
+
   test('creates local PDF for both paper widths', () async {
     for (final paper in [58, 80]) {
       final receipt = OfflineReceipt(sale('KHR'), company: 'Fallback');

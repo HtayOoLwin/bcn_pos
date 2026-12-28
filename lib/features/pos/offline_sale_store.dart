@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:path_provider/path_provider.dart';
 import 'package:sqlite3/sqlite3.dart';
 import '../auth/auth_session.dart';
@@ -25,10 +26,67 @@ class OfflineSaleStore {
       db.execute('PRAGMA journal_mode=WAL');
       db.execute('PRAGMA synchronous=FULL');
       db.execute('CREATE TABLE IF NOT EXISTS offline_sales (scope TEXT NOT NULL, request_id TEXT NOT NULL, opening_entry TEXT NOT NULL, created_at TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL, invoice_name TEXT, last_error TEXT, PRIMARY KEY(scope,request_id))');
+      db.execute('CREATE TABLE IF NOT EXISTS offline_receipt_config (scope TEXT PRIMARY KEY, payload TEXT NOT NULL)');
+      db.execute('CREATE TABLE IF NOT EXISTS offline_receipt_pdf (scope TEXT NOT NULL, request_id TEXT NOT NULL, paper INTEGER NOT NULL, variant TEXT NOT NULL, pdf BLOB NOT NULL, PRIMARY KEY(scope,request_id,paper,variant))');
       return db;
     } catch (_) {
       db.close();
       rethrow;
+    }
+  }
+
+  Future<Map<String, dynamic>?> readReceiptConfig() async {
+    final db = await _open();
+    try {
+      final rows = db.select('SELECT payload FROM offline_receipt_config WHERE scope=?', [_scope]);
+      return rows.isEmpty ? null : Map<String, dynamic>.from(jsonDecode(rows.single['payload'] as String) as Map);
+    } finally {
+      db.close();
+    }
+  }
+
+  Future<void> saveReceiptConfig(Map<String, dynamic> data) async {
+    if (data['company'] != setup.company || data['pos_profile'] != setup.profile ||
+        data['user'] != session.user) {
+      throw const FormatException('Receipt configuration scope differs.');
+    }
+    final db = await _open();
+    try {
+      db.execute('INSERT OR REPLACE INTO offline_receipt_config(scope,payload) VALUES (?,?)',
+        [_scope, jsonEncode(data)]);
+    } finally {
+      db.close();
+    }
+  }
+
+  Future<Uint8List?> readReceiptPdf(String id, int paper, String variant) async {
+    final db = await _open();
+    try {
+      final rows = db.select('SELECT pdf FROM offline_receipt_pdf WHERE scope=? AND request_id=? AND paper=? AND variant=?',
+        [_scope, id, paper, variant]);
+      if (rows.isEmpty) return null;
+      final bytes = Uint8List.fromList(rows.single['pdf'] as List<int>);
+      if (bytes.length < 5 || ascii.decode(bytes.take(5).toList(), allowInvalid: true) != '%PDF-') {
+        throw const FormatException('Invalid archived receipt PDF.');
+      }
+      return bytes;
+    } finally {
+      db.close();
+    }
+  }
+
+  /// Keep the first generated PDF per sale/paper/copy variant. Never replace
+  /// an archived receipt or create a PDF for an unsaved payment.
+  Future<void> saveReceiptPdf(String id, int paper, String variant, Uint8List pdf) async {
+    if (pdf.length < 5 || ascii.decode(pdf.take(5).toList(), allowInvalid: true) != '%PDF-') {
+      throw const FormatException('Invalid local receipt PDF.');
+    }
+    final db = await _open();
+    try {
+      db.execute('INSERT OR IGNORE INTO offline_receipt_pdf(scope,request_id,paper,variant,pdf) SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM offline_sales WHERE scope=? AND request_id=?)',
+        [_scope, id, paper, variant, pdf, _scope, id]);
+    } finally {
+      db.close();
     }
   }
 

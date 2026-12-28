@@ -118,3 +118,31 @@ outside this phase. No stock reservation is made offline.
 4. Print an older Pending Sale, including after reconnect, without collecting
    cash again. Sync all sales and verify no second print is sent automatically.
 5. Test a long receipt and Khmer item names on the actual thermal printer.
+
+
+## Receipt configuration sync and PDF archive
+1. Install authenticated **API** Server Script `bcn_pos_receipt_config` from
+   `docs/bcn_pos_receipt_config.py`, Allow Guest unchecked. Cashier must have
+   read access to the assigned POS Profile and its Company. Existing payment
+   scripts are unchanged.
+2. In Offline Data, select Sync offline data. The Receipt print configuration
+   row reports the ERPNext print format name/revision, last sync, logo and
+   any errors. PNG/JPEG Company logo files up to 512 KB are fetched only
+   from same-site /files or /private/files URLs; unavailable logos use text.
+3. The local BCN thermal v1 layout uses cached company branding (company
+   name, phone, email, website, tax ID when available). It does not execute
+   arbitrary ERPNext Jinja/HTML/CSS or reproduce custom format layouts.
+   A missing config/API leaves the existing default local receipt usable.
+4. New sales embed the current branding configuration in the durable
+   local_receipt snapshot. Sync omits this device-only metadata. A later
+   config refresh must not change old sale receipts.
+5. Local PDFs are archived in SQLite by site/user/company/profile, request
+   ID, paper width and original/copy variant (including verified invoice
+   reference for synced copies). Auto Print off still attempts to archive
+   the original after the durable payment save. Print failures never repeat
+   payment. An archive error can fall back to local snapshot rendering.
+6. Test on Shop2: sync receipt config, go offline, save a USD and KHR sale,
+   restart/reopen the shift online, use F9/F10. Change company branding and
+   resync; the previous local copy must retain the old branding. Confirm
+   the archive remains after sync and there is no new invoice on reprint.
+   58/80 mm rendering and Khmer logo/text alignment need physical tests.
