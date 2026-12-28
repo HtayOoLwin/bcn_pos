@@ -127,6 +127,8 @@ for item in items:
     rows.append({
         "item_code": item.name,
         "item_name": item.item_name,
+        # Same translation function/language as the configured Khmer Jinja slip.
+        "item_name_km": _(item.item_name or item.name, lang="km") if profile.get("print_format") == "POS Slip - KHR Khmer and USD" else "",
         "uom": item.stock_uom,
         "currency": currency,
         "price_list_rate": rate,

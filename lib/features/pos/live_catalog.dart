@@ -14,9 +14,10 @@ class LiveItem {
     required this.stock,
     required this.barcode,
     this.prices = const {},
+    this.khmerName = '',
   });
 
-  final String code, name, uom, currency, barcode;
+  final String code, name, uom, currency, barcode, khmerName;
   final num? rate, stock;
   final Map<String, num> prices;
 
@@ -38,6 +39,7 @@ class LiveItem {
   factory LiveItem.fromMap(Map<dynamic, dynamic> row) => LiveItem(
     code: row['item_code']?.toString() ?? '',
     name: row['item_name']?.toString() ?? '',
+    khmerName: row['item_name_km']?.toString() ?? '',
     uom: (row['uom'] ?? row['stock_uom'])?.toString() ?? '',
     currency: row['currency']?.toString() ?? '',
     barcode: row['barcode']?.toString() ?? '',
@@ -190,7 +192,9 @@ class LiveCatalog {
     if (matches.length != 1) return item;
     return LiveItem(code: item.code, name: item.name, uom: item.uom,
       rate: item.rate, currency: item.currency, stock: item.stock,
-      barcode: item.barcode, prices: LiveItem.parsePrices(matches.single['prices']));
+      barcode: item.barcode, prices: LiveItem.parsePrices(matches.single['prices']),
+      khmerName: matches.single['item_name'] == item.name
+          ? matches.single['item_name_km']?.toString() ?? '' : item.khmerName);
   }
 
   Future<List<LiveItem>> suggestions(String term) async {

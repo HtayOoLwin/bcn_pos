@@ -1937,12 +1937,37 @@ class _LiveCartPageState extends State<LiveCartPage> {
         customer: customer, items: items, tender: tender);
       // Only descriptive labels are added; payment amounts remain those of
       // the verified snapshot. This metadata stays on this device.
+      final itemNames = <String, String>{for (final line in _cart) line.item.code: line.item.name};
+      final khmerNames = <String, String>{
+        for (final line in _cart)
+          if (line.item.khmerName.trim().isNotEmpty) line.item.code: line.item.khmerName,
+      };
+      // Snapshot rows can include free promotional items absent from the cart.
+      final receiptItems = quote.snapshot['items'];
+      if (receiptItems is List) {
+        for (final raw in receiptItems.whereType<Map>()) {
+          final code = raw['item_code']?.toString() ?? '';
+          if (code.isEmpty || (itemNames.containsKey(code) && khmerNames.containsKey(code))) continue;
+          try {
+            final matches = _catalog.local.lookup(code).where((row) => row['item_code'] == code).toList();
+            if (matches.length != 1) continue;
+            final cached = LiveItem.fromMap(matches.single);
+            final savedName = itemNames[code];
+            if (savedName != null && savedName != cached.name) continue;
+            itemNames.putIfAbsent(code, () => cached.name);
+            if (cached.khmerName.trim().isNotEmpty) khmerNames[code] = cached.khmerName;
+          } catch (_) {
+            // A missing descriptive name must never block durable cash checkout.
+          }
+        }
+      }
       payload['local_receipt'] = {
         'company': widget.setup.company,
         'customer_name': _customer.name,
         'cashier': widget.session.fullName,
         if (_receiptConfig != null) 'receipt_config': _receiptConfig!.data,
-        'item_names': {for (final line in _cart) line.item.code: line.item.name},
+        'item_names': itemNames,
+        'item_names_km': khmerNames,
       };
       try {
         await _offlineCheckout.store.enqueue(payload);

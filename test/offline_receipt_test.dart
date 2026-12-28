@@ -124,6 +124,59 @@ void main() {
     expect(receipt.receiptLines.first, ['Super Duper']);
   });
 
+  Map<String, dynamic> configuredSale(String currency) {
+    final payload = sale(currency);
+    final local = payload['local_receipt'] as Map;
+    local['receipt_config'] = {
+      'version': 1, 'renderer': 'bcn_thermal_v1',
+      'company': 'Super Duper', 'pos_profile': 'Shop2',
+      'print_format': 'POS Slip - KHR Khmer and USD',
+    };
+    local['item_names_km'] = {'A': 'ផ្លែប៉ោម'};
+    final snapshot = jsonDecode(payload['expected_snapshot'] as String) as Map;
+    snapshot['base_payable'] = currency == 'KHR' ? 1.51 : 2.50;
+    payload['expected_snapshot'] = jsonEncode(snapshot);
+    return payload;
+  }
+
+  test('configured KHR slip uses four columns, Khmer names and recorded USD total', () {
+    final payload = configuredSale('KHR');
+    final receipt = OfflineReceipt(payload, company: 'Fallback');
+    expect(receipt.matchesKhmerSlip, isTrue);
+    expect(receipt.receiptLines, contains(equals(['ទំនិញ', 'ចំនួន', 'តម្លៃ', 'សរុប'])));
+    expect(receipt.receiptLines, contains(equals(['ផ្លែប៉ោម', '2 Nos', '៛ 3,100.00', '៛ 6,200.00'])));
+    expect(receipt.receiptLines, contains(equals(['សរុបជា រៀល (KHR)', '៛ 6,200.00'])));
+    expect(receipt.receiptLines, contains(equals(['សរុបជាដុល្លារអាមេរិក (USD)', r'$ 1.51'])));
+    expect(receipt.receiptLines, contains(equals(['អាប់ប្រាក់', '៛ 800.00'])));
+    expect(receipt.receiptLines, contains(equals(['Local payment record - not an ERPNext invoice'])));
+  });
+
+  test('configured USD slip stays English and preserves native change', () {
+    final lines = OfflineReceipt(configuredSale('USD'), company: 'Fallback').receiptLines;
+    expect(lines, contains(equals(['Item', 'Qty', 'Rate', 'Amount'])));
+    expect(lines, contains(equals(['Apple', '2 Nos', r'$ 1.25', r'$ 2.50'])));
+    expect(lines, contains(equals(['Grand Total', r'$ 2.50'])));
+    expect(lines, contains(equals(['Change', r'$ 0.50'])));
+  });
+
+  test('configured KHR slip handles untranslated old names and verified synced copy', () {
+    final payload = configuredSale('KHR');
+    (payload['local_receipt'] as Map).remove('item_names_km');
+    final lines = OfflineReceipt(payload, company: 'Fallback', copy: true,
+      linkedInvoice: 'POS-INV-1').receiptLines;
+    expect(lines, contains(equals(['Apple', '2 Nos', '៛ 3,100.00', '៛ 6,200.00'])));
+    expect(lines, contains(equals(['វិក្កយបត្រ: POS-INV-1'])));
+    expect(lines, contains(equals(['វិក្កយបត្រ POS · OFFLINE - COPY'])));
+  });
+
+  test('configured renderer creates both paper widths', () async {
+    for (final paper in [58, 80]) {
+      final receipt = OfflineReceipt(configuredSale('KHR'), company: 'Fallback');
+      final pdf = await receipt.buildPdf(ReceiptPrinterSettings(paper: paper));
+      expect(ascii.decode(pdf.take(5).toList()), '%PDF-');
+    }
+  });
+
   test('creates local PDF for both paper widths', () async {
     for (final paper in [58, 80]) {
       final receipt = OfflineReceipt(sale('KHR'), company: 'Fallback');
@@ -133,3 +186,4 @@ void main() {
     }
   });
 }
+

@@ -42,6 +42,10 @@ class OfflineReceipt {
       ? config : const {};
   }
 
+  /// Match the verified local renderer to the configured Jinja format only.
+  bool get matchesKhmerSlip =>
+      receiptConfig['print_format'] == 'POS Slip - KHR Khmer and USD';
+
   /// Exposed as text for tests and layout; the recorded transaction currency
   /// and values are never converted to the company currency for the receipt.
   List<List<String>> get receiptLines {
@@ -98,6 +102,86 @@ class OfflineReceipt {
     if (rows is! List || rows.isEmpty || taxes is! List) {
       throw const FormatException('Missing stored receipt items or taxes.');
     }
+    if (matchesKhmerSlip) {
+      final km = currency == 'KHR';
+      final translations = local['item_names_km'] is Map
+          ? _map(local['item_names_km']) : <String, dynamic>{};
+      String tr(String khmer, String english) => km ? khmer : english;
+      String cash(Object? amount, String unit) {
+        final parts = _number(amount).toString().split('.');
+        final whole = parts.first.replaceAllMapped(
+            RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ',');
+        final fraction = (parts.length == 2 ? parts[1] : '').padRight(2, '0');
+        return '${unit == 'KHR' ? '៛' : r'$'} $whole.$fraction';
+      }
+      final date = payload['posting_date']?.toString() ?? '';
+      final parsed = DateTime.tryParse(date);
+      final displayDate = parsed == null ? date :
+          '${parsed.day.toString().padLeft(2, '0')}-${parsed.month.toString().padLeft(2, '0')}-${parsed.year}';
+      final grand = _number(snapshot['grand_total']);
+      final lines = <List<String>>[
+        [local['company']?.toString() ?? company],
+        ['${tr('វិក្កយបត្រ POS', 'POS Receipt')} · OFFLINE${copy ? ' - COPY' : ''}'],
+        ['Local payment record - not an ERPNext invoice'],
+        ['---'],
+        ['${tr('វិក្កយបត្រ', 'Invoice')}: ${linkedInvoice?.trim().isNotEmpty == true ? linkedInvoice : 'OFFLINE'}'],
+        ['Request: $id'],
+        ['${tr('កាលបរិច្ឆេទ', 'Date')}: $displayDate'],
+        ['${tr('អតិថិជន', 'Customer')}: ${local['customer_name'] ?? payload['customer']}'],
+        ['---'],
+        [tr('ទំនិញ', 'Item'), tr('ចំនួន', 'Qty'), tr('តម្លៃ', 'Rate'), tr('សរុប', 'Amount')],
+      ];
+      for (final raw in rows) {
+        final row = _map(raw);
+        final code = row['item_code'].toString();
+        final name = names[code]?.toString().trim() ?? '';
+        final translated = translations[code]?.toString().trim() ?? '';
+        final displayName = km && translated.isNotEmpty ? translated : name.isNotEmpty ? name : code;
+        final free = _number(row['rate']) == Decimal.zero && _number(row['amount']) == Decimal.zero;
+        lines.add([
+          '$displayName${free ? ' - FREE' : ''}',
+          '${_number(row['qty'])} ${row['uom'] ?? ''}',
+          cash(row['rate'], currency),
+          cash(row['amount'], currency),
+        ]);
+      }
+      lines.add(['---']);
+      if (_number(snapshot['discount']) != Decimal.zero) {
+        lines.add([tr('បញ្ចុះតម្លៃ', 'Discount'), cash(snapshot['discount'], currency)]);
+      }
+      var taxTotal = Decimal.zero;
+      for (final raw in taxes) {
+        taxTotal += _number(_map(raw)['tax_amount']);
+      }
+      if (taxTotal != Decimal.zero) {
+        lines.add([tr('ពន្ធ', 'Tax'), cash(taxTotal, currency)]);
+      }
+      lines.add([tr('សរុបជា រៀល (KHR)', 'Grand Total'), cash(grand, currency)]);
+      if (km && grand == payable && snapshot['base_payable'] != null) {
+        lines.add(['សរុបជាដុល្លារអាមេរិក (USD)', cash(snapshot['base_payable'], 'USD')]);
+      }
+      if (grand != payable) {
+        lines.add([tr('បង្គត់', 'Rounding'), cash(payable - grand, currency)]);
+        lines.add([tr('សរុបត្រូវបង់ (KHR)', 'Total Payable'), cash(payable, currency)]);
+        if (km && snapshot['base_payable'] != null) {
+          lines.add(['ត្រូវបង់ (USD)', cash(snapshot['base_payable'], 'USD')]);
+        }
+      }
+      lines.add(['---']);
+      for (final entry in tenders.entries) {
+        final unit = dynamicModes != null ? dynamicModes[entry.key]['currency'].toString()
+            : mixed ? entry.key.substring(entry.key.length - 3) : currency;
+        // The local record uses actual tender and native currency, not an
+        // invented clearing payment or a current exchange rate.
+        lines.add(['${tr('បានបង់', 'Paid')} — ${entry.key}', cash(entry.value, unit)]);
+      }
+      if (change > Decimal.zero) {
+        lines.add([tr('អាប់ប្រាក់', 'Change'), cash(change, changeCurrency)]);
+      }
+      lines.add([tr('សូមអរគុណ!', 'Thank you!')]);
+      return lines;
+    }
+
     final lines = <List<String>>[
       [receiptConfig['company_name']?.toString() ?? local['company']?.toString() ?? company],
       ['OFFLINE ${dynamicModes != null ? "PAYMENT" : "CASH"} RECEIPT${copy ? " - COPY" : ""}'],
@@ -168,8 +252,9 @@ class OfflineReceipt {
   Future<Uint8List> buildPdf(ReceiptPrinterSettings settings) async {
     final narrow = settings.paper == 58;
     final width = narrow ? 384 : 576;
+    final parity = matchesKhmerSlip;
     final padding = narrow ? 8.0 : 12.0;
-    final size = narrow ? 18.0 : 22.0;
+    final size = parity ? (narrow ? 18.0 : 21.0) : (narrow ? 18.0 : 22.0);
     final contentWidth = width - 2 * padding;
     const maxHeight = 2000.0;
     final doc = pw.Document();
@@ -206,7 +291,7 @@ class OfflineReceipt {
 
     final lines = receiptLines;
     final logo = receiptConfig['logo_base64'];
-    if (logo is String && logo.length <= 700000) {
+    if (!parity && logo is String && logo.length <= 700000) {
       ui.Codec? codec;
       ui.Image? image;
       try {
@@ -228,12 +313,26 @@ class OfflineReceipt {
     }
     for (var i = 0; i < lines.length; i++) {
       final row = lines[i];
-      final total = row.first.startsWith('TOTAL ');
-      final itemHeader = row.length == 3 && row.first == 'Qty / UOM';
+      if (parity && row.length == 1 && row.first == '---') {
+        if (y + 14 + padding > maxHeight && y > padding) await finishPage();
+        final rule = ui.Paint()..color = const ui.Color(0xff777777)..strokeWidth = 1.4;
+        for (double x = padding; x < width - padding; x += 12) {
+          final end = (x + 7).clamp(padding, width - padding).toDouble();
+          canvas.drawLine(ui.Offset(x, y + 4), ui.Offset(end, y + 4), rule);
+        }
+        y += 14;
+        continue;
+      }
+      final total = row.first.startsWith('TOTAL ') ||
+          (parity && const ['សរុបជា រៀល (KHR)', 'សរុបជាដុល្លារអាមេរិក (USD)',
+            'សរុបត្រូវបង់ (KHR)', 'ត្រូវបង់ (USD)', 'Grand Total', 'Total Payable'].contains(row.first));
+      final itemHeader = (row.length == 3 && row.first == 'Qty / UOM') ||
+          (parity && row.length == 4 && (row.first == 'ទំនិញ' || row.first == 'Item'));
       final centered = i < 3 || i == lines.length - 1;
       final fractions = switch (row.length) {
+        4 => [0.36, 0.16, 0.24, 0.24],
         3 => [0.32, 0.33, 0.35],
-        2 => [0.53, 0.47],
+        2 => parity ? [0.64, 0.36] : [0.53, 0.47],
         _ => [1.0],
       };
       final painters = <TextPainter>[];
@@ -245,11 +344,12 @@ class OfflineReceipt {
               text: row[j],
               style: TextStyle(
                 color: const ui.Color(0xff000000),
-                fontSize: total || i == 0 ? size + 3 : size,
-                fontWeight: total || i < 2 || itemHeader
+                fontSize: parity && i == 0 ? size * 1.5 : total || i == 0 ? size + 3 : size,
+                fontWeight: total || i < 2 || itemHeader || (parity && i == lines.length - 1)
                     ? ui.FontWeight.bold : ui.FontWeight.normal,
+                fontFamily: parity ? 'Noto Sans Khmer' : null,
                 fontFamilyFallback: const [
-                  'Khmer UI', 'Noto Sans Khmer', 'Leelawadee UI', 'Noto Sans Myanmar',
+                  'Khmer OS System', 'Khmer UI', 'Noto Sans Khmer', 'Leelawadee UI', 'Noto Sans Myanmar',
                 ],
               ),
             ),
@@ -263,11 +363,11 @@ class OfflineReceipt {
           painters.add(painter);
           if (painter.height > height) height = painter.height;
         }
-        final gap = itemHeader || total ? 10.0 : 5.0;
+        final gap = parity ? (total ? 5.0 : 3.0) : itemHeader || total ? 10.0 : 5.0;
         if (y + height + gap + padding > maxHeight && y > padding) {
           await finishPage();
         }
-        if (itemHeader || total) {
+        if (!parity && (itemHeader || total)) {
           canvas.drawLine(ui.Offset(padding, y + 1),
               ui.Offset(width - padding, y + 1),
               ui.Paint()..color = const ui.Color(0xff000000));
@@ -295,4 +395,5 @@ class OfflineReceipt {
       ReceiptPrinterService.printPdf(await buildPdf(settings),
           'Offline receipt $id', settings, preserveWidth: true);
 }
+
 

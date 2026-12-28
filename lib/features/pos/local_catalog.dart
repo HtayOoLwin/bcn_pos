@@ -41,6 +41,11 @@ class LocalCatalog {
     db.execute('PRAGMA busy_timeout=5000');
     db.execute('CREATE TABLE IF NOT EXISTS catalog_meta (scope TEXT PRIMARY KEY, generation TEXT NOT NULL, completed_at INTEGER NOT NULL)');
     db.execute('CREATE TABLE IF NOT EXISTS catalog_items (scope TEXT NOT NULL, generation TEXT NOT NULL, code TEXT NOT NULL, code_key TEXT NOT NULL, name TEXT NOT NULL, name_key TEXT NOT NULL, uom TEXT NOT NULL, currency TEXT NOT NULL, rate TEXT, prices TEXT NOT NULL, PRIMARY KEY(scope,generation,code))');
+    // Non-destructive migration: old cached items remain usable; the next
+    // complete sync stores the authoritative Khmer display names.
+    if (!db.select('PRAGMA table_info(catalog_items)').any((row) => row['name'] == 'name_km')) {
+      db.execute("ALTER TABLE catalog_items ADD COLUMN name_km TEXT NOT NULL DEFAULT ''");
+    }
     db.execute('CREATE TABLE IF NOT EXISTS catalog_barcodes (scope TEXT NOT NULL, generation TEXT NOT NULL, barcode TEXT NOT NULL, code TEXT NOT NULL, PRIMARY KEY(scope,generation,barcode,code))');
     db.execute('CREATE INDEX IF NOT EXISTS catalog_code_idx ON catalog_items(scope,generation,code_key)');
     db.execute('CREATE INDEX IF NOT EXISTS catalog_name_idx ON catalog_items(scope,generation,name_key)');
@@ -119,10 +124,11 @@ class LocalCatalog {
             final code = raw['item_code'] as String;
             final name = raw['item_name'] as String;
             final rate = raw['price_list_rate'];
-            db.execute('INSERT INTO catalog_items VALUES (?,?,?,?,?,?,?,?,?,?)', [
+            db.execute('INSERT INTO catalog_items(scope,generation,code,code_key,name,name_key,uom,currency,rate,prices,name_km) VALUES (?,?,?,?,?,?,?,?,?,?,?)', [
               _scope, generation, code, key(code), name, key(name),
               raw['uom'], raw['currency'], rate?.toString(),
               jsonEncode(raw['prices'] is Map ? raw['prices'] : {}),
+              raw['item_name_km'] is String ? raw['item_name_km'] : '',
             ]);
             for (final barcode in (raw['barcodes'] as List).whereType<String>()) {
               db.execute('INSERT OR IGNORE INTO catalog_barcodes VALUES (?,?,?,?)',
@@ -201,13 +207,13 @@ class LocalCatalog {
     final result = <Map<String, Object?>>[];
     for (final match in matches) {
       final rows = db.select(
-        'SELECT code, name, uom, currency, rate, prices FROM catalog_items WHERE scope=? AND generation=? AND code=? LIMIT 1',
+        'SELECT code, name, name_km, uom, currency, rate, prices FROM catalog_items WHERE scope=? AND generation=? AND code=? LIMIT 1',
         [_scope, generation, match['code']],
       );
       if (rows.isNotEmpty) {
         final row = rows.first;
         result.add({
-          'item_code': row['code'], 'item_name': row['name'],
+          'item_code': row['code'], 'item_name': row['name'], 'item_name_km': row['name_km'],
           'uom': row['uom'], 'currency': row['currency'],
           'price_list_rate': row['rate'], 'barcode': term,
           'prices': jsonDecode(row['prices'] as String),
@@ -288,7 +294,7 @@ List<Map<String, Object?>> _lookupCatalog(Database db, String scope, String term
     }
     return results.map((row) => <String,Object?>{
       'item_code': row['code'],
-      'item_name': row['name'],
+      'item_name': row['name'], 'item_name_km': row['name_km'],
       'uom': row['uom'],
       'currency': row['currency'],
       'price_list_rate': row['rate'],
