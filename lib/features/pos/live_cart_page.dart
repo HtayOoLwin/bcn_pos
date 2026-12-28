@@ -24,7 +24,6 @@ import 'offline_checkout_service.dart';
 import 'mixed_cash_tender.dart';
 import 'offline_receipt.dart';
 import 'offline_receipt_config.dart';
-import 'dart:typed_data';
 import 'offline_price_book.dart';
 import 'offline_data_dialog.dart';
 import 'offline_sync_progress.dart';
@@ -1469,10 +1468,12 @@ class _LiveCartPageState extends State<LiveCartPage> {
     try {
       final config = await OfflineReceiptConfig.fetch(widget.session, widget.setup);
       await _offlineCheckout.store.saveReceiptConfig(config.data);
-      if (mounted) setState(() {
-        _receiptConfig = config;
-        _receiptConfigError = null;
-      });
+      if (mounted) {
+        setState(() {
+          _receiptConfig = config;
+          _receiptConfigError = null;
+        });
+      }
     } catch (error) {
       if (mounted) setState(() => _receiptConfigError = _diagnosticError(error));
     } finally {

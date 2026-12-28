@@ -31,7 +31,9 @@ class OfflineReceiptConfig {
   static bool safeLogoPath(String path) {
     final uri = Uri.tryParse(path);
     if (uri == null || uri.hasScheme || uri.hasAuthority ||
-        uri.hasQuery || uri.hasFragment || path.contains('\\')) return false;
+        uri.hasQuery || uri.hasFragment || path.contains('\\')) {
+      return false;
+    }
     if (!(path.startsWith('/files/') || path.startsWith('/private/files/'))) return false;
     try {
       return !path.split('/').map(Uri.decodeComponent).any((part) =>
