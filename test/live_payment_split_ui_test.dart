@@ -47,6 +47,8 @@ void main() {
 
     await tester.tap(find.text('Split Payment'));
     await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('payment-mode-Cash USD')), findsOneWidget);
+    expect(find.byKey(const ValueKey('payment-mode-KHQR')), findsOneWidget);
     expect(amount('Cash KHR'), findsOneWidget);
     expect(amount('Cash USD'), findsNothing);
     expect(amount('KHQR'), findsNothing);
@@ -79,7 +81,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.widget<TextField>(amount('Cash USD')).controller!.text, isEmpty);
 
-    await tester.tap(find.text('Single Payment'));
+    expect(find.text('Single Payment'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('payment-mode-Cash KHR')));
     await tester.pumpAndSettle();
     expect(find.text('Received (KHR)'), findsOneWidget);
     expect(addPayment, findsNothing);
@@ -108,5 +111,35 @@ void main() {
     expect(payload['profile_split_version'], 2);
     expect(payload['manual_confirmed'], 1);
     expect(payload['change_amount'], 0.0);
+  });
+
+  testWidgets('return change shows received cash methods and keeps API payload', (tester) async {
+    Object? result;
+    await openPayment(tester, previous: {
+      'tenders': {'Cash USD': 0.5, 'Cash KHR': 10250},
+      'change_currency': 'KHR',
+      'change_mode': 'Cash KHR',
+    }, onResult: (value) => result = value);
+    expect(find.text('Return Change Using'), findsOneWidget);
+    final usdChange = find.byKey(const ValueKey('split-change-Cash USD'));
+    final khrChange = find.byKey(const ValueKey('split-change-Cash KHR'));
+    expect(usdChange, findsOneWidget);
+    expect(khrChange, findsOneWidget);
+    expect(find.byKey(const ValueKey('split-change-KHQR')), findsNothing);
+    expect(find.descendant(of: usdChange, matching: find.text(r'$0.50')), findsOneWidget);
+    expect(tester.widget<OutlinedButton>(usdChange).onPressed, isNotNull);
+    await tester.ensureVisible(usdChange);
+    await tester.tap(usdChange);
+    await tester.pumpAndSettle();
+    final complete = find.widgetWithText(FilledButton, 'Complete & Print');
+    expect(tester.widget<FilledButton>(complete).onPressed, isNotNull);
+    await tester.ensureVisible(complete);
+    await tester.tap(complete);
+    await tester.pumpAndSettle();
+    final payload = result as Map<String, dynamic>;
+    expect(payload['tenders'], {'Cash USD': 0.5, 'Cash KHR': 10250.0});
+    expect(payload['change_mode'], 'Cash USD');
+    expect(payload['change_currency'], 'USD');
+    expect(payload['change_amount'], 0.5);
   });
 }

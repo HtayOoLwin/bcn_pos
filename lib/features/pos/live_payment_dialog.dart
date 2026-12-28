@@ -239,6 +239,47 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
     });
   }
 
+  IconData _paymentIcon(String mode) {
+    if (_cash(mode)) {
+      return _currency(mode) == 'USD' ? Icons.payments_outlined : Icons.account_balance_wallet_outlined;
+    }
+    if (mode.toLowerCase().contains('qr')) return Icons.qr_code;
+    return Icons.account_balance_outlined;
+  }
+
+  Widget _changeChoice({
+    required String mode, required bool selected,
+    required Decimal? amount, required VoidCallback onSelected,
+  }) {
+    return Tooltip(
+      message: amount == null ? 'This method cannot return the required change.' : mode,
+      child: OutlinedButton(
+        key: ValueKey('split-change-$mode'),
+        onPressed: amount == null ? null : onSelected,
+        style: OutlinedButton.styleFrom(
+          backgroundColor: selected ? const Color(0xffd1fae5) : Colors.white,
+          foregroundColor: selected ? green : const Color(0xff334155),
+          side: BorderSide(color: selected ? green : const Color(0xffcbd5e1)),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        ),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Row(mainAxisSize: MainAxisSize.min, children: [
+            if (selected) ...[
+              const Icon(Icons.check, size: 15),
+              const SizedBox(width: 3),
+            ],
+            Flexible(child: Text(mode, maxLines: 1, overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12))),
+          ]),
+          const SizedBox(height: 3),
+          Text(amount == null ? 'Unavailable' : _money(amount, _currency(mode)),
+            textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+        ]),
+      ),
+    );
+  }
+
   String _money(Decimal? amount, String currency) {
     if (amount == null) return '—';
     return NumberFormat.currency(
@@ -368,6 +409,27 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
         (!needsConfirmation || _manualConfirmed) &&
         (dynamicPayment || mixed || !short && (_cash(effectiveMode) || received == payable));
 
+    final changeTenders = tenders ?? <String, double>{};
+    final showSplitChange = _split && change != null && change > Decimal.zero;
+    final splitChangeModes = showSplitChange
+        ? changeTenders.keys.where(_cash).toList() : <String>[];
+    Decimal? changeForMode(String mode) {
+      if (!dynamicPayment && !mixed) return nativeChange;
+      final exchange = widget.exchange;
+      if (exchange == null) return null;
+      try {
+        if (dynamicPayment) {
+          return ProfileSplitTender.calculate(changeTenders,
+            ProfileSplitTender.selected(changeTenders, widget.modeDetails),
+            widget.currency, payable, exchange.usdToKhr, mode);
+        }
+        return MixedCashTender.calculate(changeTenders, widget.currency, payable,
+          exchange.usdToKhr, _currency(mode));
+      } on FormatException {
+        return null;
+      }
+    }
+
     void complete() {
       final confirmedChange = nativeChange;
       if (!canComplete || confirmedChange == null) return;
@@ -388,17 +450,17 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       insetPadding: const EdgeInsets.all(16),
       child: SizedBox(
-        width: 440,
+        width: _split ? 480 : 440,
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           Container(
-            color: blue,
-            height: 40,
+            color: _split ? Colors.white : blue,
+            height: _split ? 46 : 40,
             padding: const EdgeInsets.only(left: 12, right: 2),
             child: Row(children: [
               Expanded(child: Text(widget.offline ? 'Offline Payment (F8)' : 'Payment (F8)',
-                style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold))),
+                style: TextStyle(color: _split ? const Color(0xff0f172a) : Colors.white, fontSize: 17, fontWeight: FontWeight.bold))),
               IconButton(tooltip: 'Close', onPressed: () => Navigator.pop(context),
-                icon: const Icon(Icons.close, color: Colors.white, size: 20)),
+                icon: Icon(Icons.close, color: _split ? muted : Colors.white, size: 20)),
             ]),
           ),
           Flexible(child: SingleChildScrollView(
@@ -407,7 +469,11 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
               if (widget.offline) const Padding(padding: EdgeInsets.only(bottom: 8),
                 child: Text('Save payment locally · ERPNext invoice will be created after sync.',
                   style: TextStyle(color: muted, fontSize: 12))),
-              Row(children: [
+              Container(
+                padding: _split ? const EdgeInsets.all(12) : EdgeInsets.zero,
+                decoration: _split ? BoxDecoration(
+                  color: const Color(0xffeff6ff), borderRadius: BorderRadius.circular(10)) : null,
+                child: Row(children: [
                 Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text(widget.customer, maxLines: 1, overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
@@ -416,17 +482,13 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                 const SizedBox(width: 8),
                 Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
                   FittedBox(fit: BoxFit.scaleDown, child: Text(_money(displayAmount(payable, primary), primary),
-                    style: const TextStyle(fontSize: 30, color: green, fontWeight: FontWeight.bold))),
+                    style: TextStyle(fontSize: 30, color: _split ? blue : green, fontWeight: FontWeight.bold))),
                   if (other != null) Text(_money(totalSecondary, other),
                     style: const TextStyle(color: muted, fontSize: 13)),
                 ])),
-              ]),
-              const Divider(height: 14),
-              if (_split)
-                Align(alignment: Alignment.centerLeft, child: ChoiceChip(
-                  label: const Text('Single Payment'), selected: false,
-                  onSelected: (_) => _selectMode(_selectedMode)))
-              else if (_inputs.length > 4)
+              ])),
+              Divider(height: _split ? 16 : 14),
+              if (!_split && _inputs.length > 4)
                 DropdownButtonFormField<String>(
                   initialValue: _selectedMode,
                   isExpanded: true,
@@ -446,6 +508,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                   for (final mode in _inputs.keys)
                     Tooltip(message: _enabled(mode) ? mode : _reason(mode),
                       child: ChoiceChip(
+                        key: ValueKey('payment-mode-$mode'),
                         label: Text(mode, style: const TextStyle(fontSize: 12)),
                         selected: !_split && _selectedMode == mode,
                         selectedColor: greenTint,
@@ -455,8 +518,18 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                         onSelected: _enabled(mode) ? (_) => _selectMode(mode) : null,
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
                       )),
+                  if (_split && _mixedAvailable) ChoiceChip(
+                    label: Text(_profileAvailable ? 'Split Payment' : 'Split USD / KHR',
+                      style: TextStyle(fontSize: 12, color: _split ? Colors.white : null)),
+                    selected: _split,
+                    selectedColor: blue,
+                    checkmarkColor: Colors.white,
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+                    onSelected: (_) => _selectSplit()),
                 ]),
-              if (_mixedAvailable) ...[
+              if (_mixedAvailable && !_split) ...[
                 const SizedBox(height: 6),
                 Align(alignment: Alignment.centerLeft, child: ChoiceChip(
                   label: Text(_profileAvailable ? 'Split Payment' : 'Split USD / KHR'), selected: _split,
@@ -473,11 +546,11 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
               const SizedBox(height: 10),
               if (_split) ...[
                 const Row(children: [
-                  Expanded(flex: 5, child: Text('Payment Method',
-                    style: TextStyle(fontSize: 12, color: muted))),
+                  Expanded(flex: 5, child: Text('PAYMENT METHOD',
+                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: muted))),
                   SizedBox(width: 8),
-                  Expanded(flex: 4, child: Text('Amount', textAlign: TextAlign.right,
-                    style: TextStyle(fontSize: 12, color: muted))),
+                  Expanded(flex: 4, child: Text('RECEIVED', textAlign: TextAlign.right,
+                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: muted))),
                   SizedBox(width: 40),
                 ]),
                 const SizedBox(height: 4),
@@ -492,6 +565,16 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                         isExpanded: true,
                         decoration: const InputDecoration(
                           contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 10)),
+                        selectedItemBuilder: (context) => [
+                          for (final option in _splitEligibleModes)
+                            if (option == mode || !_splitModes.contains(option))
+                              Row(children: [
+                                Icon(_paymentIcon(option), size: 16, color: muted),
+                                const SizedBox(width: 6),
+                                Expanded(child: Text(option, maxLines: 1, overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600))),
+                              ]),
+                        ],
                         items: [
                           for (final option in _splitEligibleModes)
                             if (option == mode || !_splitModes.contains(option))
@@ -533,19 +616,11 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                   onPressed: _availableSplitModes.isEmpty ? null : _addSplitPayment,
                   icon: const Icon(Icons.add, size: 18),
                   label: const Text('Add Payment'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: blue, side: const BorderSide(color: Color(0xffcbd5e1)),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
                 ),
-                const SizedBox(height: 6),
-                Row(children: [
-                  const Expanded(child: Text('Total Received', style: TextStyle(color: muted))),
-                  Text(_money(received, widget.currency), textAlign: TextAlign.right,
-                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16)),
-                ]),
-                const SizedBox(height: 8),
-                if (!dynamicPayment && mixed && change != null && change > Decimal.zero) DropdownButtonFormField<String>(
-                  initialValue: changeUnit, decoration: const InputDecoration(labelText: 'Change Currency'),
-                  items: const [DropdownMenuItem(value: 'USD', child: Text('USD')),
-                    DropdownMenuItem(value: 'KHR', child: Text('KHR'))],
-                  onChanged: (value) => setState(() => _changeCurrency = value)),
               ] else TextField(
                 key: ValueKey(_selectedMode),
                 controller: selectedInput,
@@ -569,7 +644,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                 onChanged: (_) => setState(() => _manualConfirmed = false),
                 onSubmitted: (_) => complete(),
               ),
-              if (dynamicPayment && change != null && change > Decimal.zero && cashModes.isNotEmpty)
+              if (!_split && dynamicPayment && change != null && change > Decimal.zero && cashModes.isNotEmpty)
                 DropdownButtonFormField<String>(
                   key: ValueKey('change-mode-$changeMode'),
                   initialValue: changeMode,
@@ -580,27 +655,67 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
               if (needsConfirmation)
                 CheckboxListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('I confirmed receipt of the non-cash payment.'),
+                  title: Text(_split ? 'Confirm non-cash payment received' : 'I confirmed receipt of the non-cash payment.'),
                   value: _manualConfirmed,
                   onChanged: (value) => setState(() => _manualConfirmed = value ?? false)),
+              if (_split) ...[
+                const Divider(height: 16),
+                Row(children: [
+                  const Expanded(child: Text('Total Received', style: TextStyle(color: muted))),
+                  Text(_money(received, widget.currency), textAlign: TextAlign.right,
+                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16)),
+                ]),
+              ],
               if (mixedError != null && !short) Padding(padding: const EdgeInsets.only(top: 4),
                 child: Text(mixedError, style: const TextStyle(color: red, fontSize: 12))),
               const SizedBox(height: 8),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                padding: EdgeInsets.symmetric(horizontal: 10, vertical: _split ? 10 : 8),
                 decoration: BoxDecoration(
                   color: invalid || short || mixedError != null ? const Color(0xfffff2f2) : const Color(0xffeaf6ef),
-                  borderRadius: BorderRadius.circular(6)),
-                child: Row(children: [
-                  Expanded(child: Text(invalid || (mixedError != null && !short) ? 'Check payment' : short ? 'Balance' : 'Change',
-                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: statusColor))),
-                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                    FittedBox(fit: BoxFit.scaleDown, child: Text(_money(statusAmount, statusCurrency),
-                      style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold, color: statusColor))),
-                    if (other != null)
-                      Text(_money(statusAmount == null ? null : _convert(statusAmount, statusCurrency, statusOther), statusOther),
-                        style: TextStyle(fontSize: 12, color: statusColor)),
-                  ])),
+                  borderRadius: BorderRadius.circular(_split ? 10 : 6)),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  Row(children: [
+                    Expanded(child: Text(
+                      invalid || (mixedError != null && !short) ? 'Check payment' : short ? 'Balance' :
+                        _split && nativeChange == Decimal.zero ? 'Fully Paid' : 'Change',
+                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: statusColor))),
+                    Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                      FittedBox(fit: BoxFit.scaleDown, child: Text(_money(statusAmount, statusCurrency),
+                        style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold, color: statusColor))),
+                      if (other != null)
+                        Text(_money(statusAmount == null ? null : _convert(statusAmount, statusCurrency, statusOther), statusOther),
+                          style: TextStyle(fontSize: 12, color: statusColor)),
+                    ])),
+                  ]),
+                  if (showSplitChange) ...[
+                    const Divider(height: 16),
+                    const Text('Return Change Using',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: muted)),
+                    const SizedBox(height: 6),
+                    if (splitChangeModes.isEmpty)
+                      const Text('No cash payment available for change.', style: TextStyle(color: red, fontSize: 12))
+                    else
+                      LayoutBuilder(builder: (context, constraints) {
+                        final width = splitChangeModes.length == 1 ? constraints.maxWidth :
+                            (constraints.maxWidth - 8) / 2;
+                        return Wrap(spacing: 8, runSpacing: 6, children: [
+                          for (final mode in splitChangeModes)
+                            SizedBox(width: width, child: _changeChoice(
+                              mode: mode,
+                              selected: dynamicPayment ? mode == changeMode : _currency(mode) == changeUnit,
+                              amount: changeForMode(mode),
+                              onSelected: () => setState(() {
+                                if (dynamicPayment) {
+                                  _changeMode = mode;
+                                } else {
+                                  _changeCurrency = _currency(mode);
+                                }
+                              }),
+                            )),
+                        ]);
+                      }),
+                  ],
                 ]),
               ),
               const SizedBox(height: 8),
@@ -611,10 +726,20 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                 style: const TextStyle(fontSize: 13),
               ),
               const SizedBox(height: 8),
-              SizedBox(height: 38, child: FilledButton(
+              SizedBox(height: _split ? 44 : 38, child: FilledButton(
                 onPressed: canComplete ? complete : null,
-                child: Text(widget.offline ? 'Save Offline Cash' : 'Complete & Print',
-                  style: const TextStyle(fontWeight: FontWeight.w600)),
+                style: _split ? FilledButton.styleFrom(
+                  backgroundColor: green,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                ) : null,
+                child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                  if (_split) ...[
+                    Icon(widget.offline ? Icons.save_outlined : Icons.print_outlined, size: 18),
+                    const SizedBox(width: 8),
+                  ],
+                  Text(widget.offline ? 'Save Offline Cash' : 'Complete & Print',
+                    style: const TextStyle(fontWeight: FontWeight.w600)),
+                ]),
               )),
             ]),
           )),
