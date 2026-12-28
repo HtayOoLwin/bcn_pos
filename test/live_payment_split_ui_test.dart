@@ -1,0 +1,112 @@
+import 'package:bcn_pos/features/pos/live_exchange.dart';
+import 'package:bcn_pos/features/pos/live_payment_dialog.dart';
+import 'package:decimal/decimal.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+const details = <String, dynamic>{
+  'Cash USD': {'enabled': true, 'profile_split': true, 'type': 'Cash', 'currency': 'USD', 'account': 'USD Cash'},
+  'Cash KHR': {'enabled': true, 'profile_split': true, 'type': 'Cash', 'currency': 'KHR', 'account': 'KHR Cash'},
+  'KHQR': {'enabled': true, 'profile_split': true, 'type': 'Bank', 'currency': 'KHR', 'account': 'KHR Bank'},
+};
+
+Finder amount(String mode) => find.byKey(ValueKey('split-amount-$mode'));
+final addPayment = find.byKey(const ValueKey('split-add-payment'));
+
+Future<void> openPayment(WidgetTester tester, {
+  Map<String, dynamic>? previous,
+  required ValueChanged<Object?> onResult,
+}) async {
+  await tester.binding.setSurfaceSize(const Size(1000, 900));
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+  await tester.pumpWidget(MaterialApp(home: Scaffold(body: Builder(
+    builder: (context) => TextButton(
+      child: const Text('Pay'),
+      onPressed: () async {
+        final result = await showDialog<Object?>(context: context, builder: (_) =>
+          LivePaymentDialog(
+            customer: 'Walk In KHR', currency: 'KHR',
+            total: Decimal.fromInt(10250),
+            modes: details.keys.toList(),
+            exchange: LiveExchange(Decimal.fromInt(4100)),
+            modeDetails: details, previousTender: previous,
+          ));
+        onResult(result);
+      },
+    ),
+  ))));
+  await tester.tap(find.text('Pay'));
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets('single payment remains unchanged; split adds unique removable rows', (tester) async {
+    await openPayment(tester, onResult: (_) {});
+    expect(find.text('Received (KHR)'), findsOneWidget);
+    expect(addPayment, findsNothing);
+
+    await tester.tap(find.text('Split Payment'));
+    await tester.pumpAndSettle();
+    expect(amount('Cash KHR'), findsOneWidget);
+    expect(amount('Cash USD'), findsNothing);
+    expect(amount('KHQR'), findsNothing);
+    await tester.enterText(amount('Cash KHR'), '1234567');
+    await tester.pump();
+    final khr = tester.widget<TextField>(amount('Cash KHR'));
+    expect(khr.controller!.text, '1,234,567');
+    expect(khr.textAlign, TextAlign.right);
+    await tester.enterText(amount('Cash KHR'), '1234.56');
+    await tester.pump();
+    expect(khr.controller!.text, '1,234,567');
+
+    await tester.tap(addPayment);
+    await tester.pumpAndSettle();
+    expect(amount('Cash USD'), findsOneWidget);
+    await tester.enterText(amount('Cash USD'), '1234.50');
+    await tester.pump();
+    final usd = tester.widget<TextField>(amount('Cash USD'));
+    expect(usd.controller!.text, '1,234.50');
+    expect(usd.textAlign, TextAlign.right);
+    await tester.tap(addPayment);
+    await tester.pumpAndSettle();
+    expect(amount('KHQR'), findsOneWidget);
+    expect(tester.widget<OutlinedButton>(addPayment).onPressed, isNull);
+
+    await tester.tap(find.byKey(const ValueKey('split-remove-Cash USD')));
+    await tester.pumpAndSettle();
+    expect(amount('Cash USD'), findsNothing);
+    await tester.tap(addPayment);
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(amount('Cash USD')).controller!.text, isEmpty);
+
+    await tester.tap(find.text('Single Payment'));
+    await tester.pumpAndSettle();
+    expect(find.text('Received (KHR)'), findsOneWidget);
+    expect(addPayment, findsNothing);
+  });
+
+  testWidgets('retry restores selected split rows and confirmed QR submits original payload', (tester) async {
+    Object? result;
+    await openPayment(tester, previous: {
+      'tenders': {'Cash KHR': 4100, 'KHQR': 6150},
+      'change_currency': 'KHR',
+    }, onResult: (value) => result = value);
+    expect(tester.widget<TextField>(amount('Cash KHR')).controller!.text, '4,100');
+    expect(tester.widget<TextField>(amount('KHQR')).controller!.text, '6,150');
+    expect(amount('Cash USD'), findsNothing);
+    final complete = find.widgetWithText(FilledButton, 'Complete & Print');
+    expect(tester.widget<FilledButton>(complete).onPressed, isNull);
+
+    await tester.tap(find.byType(CheckboxListTile));
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(complete).onPressed, isNotNull);
+    await tester.tap(complete);
+    await tester.pumpAndSettle();
+    expect(result, isA<Map<String, dynamic>>());
+    final payload = result as Map<String, dynamic>;
+    expect(payload['tenders'], {'Cash KHR': 4100.0, 'KHQR': 6150.0});
+    expect(payload['profile_split_version'], 2);
+    expect(payload['manual_confirmed'], 1);
+    expect(payload['change_amount'], 0.0);
+  });
+}

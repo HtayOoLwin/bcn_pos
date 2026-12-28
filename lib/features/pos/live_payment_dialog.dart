@@ -45,6 +45,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
     orElse: () => _inputs.keys.firstWhere(_enabled, orElse: () => _inputs.keys.first),
   );
   bool _split = false;
+  final List<String> _splitModes = [];
   bool _manualConfirmed = false;
   String? _changeMode;
   List<String> get _profileModes => _inputs.keys.where(
@@ -60,6 +61,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
     if (!_enabled(mode)) return;
     setState(() {
       _split = false;
+      _splitModes.clear();
       _manualConfirmed = false;
       _changeMode = null;
       _changeCurrency = _currency(mode);
@@ -99,6 +101,42 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
     return out.toString();
   }
 
+  TextInputFormatter _amountFormatter(String currency) =>
+      TextInputFormatter.withFunction((oldValue, newValue) {
+        final text = String.fromCharCodes(newValue.text.runes.map((r) =>
+          r >= 0x1040 && r <= 0x1049 ? r - 0x1040 + 48 :
+          r >= 0x17e0 && r <= 0x17e9 ? r - 0x17e0 + 48 : r));
+        var raw = text.replaceAll(',', '');
+        final cursor = newValue.selection.extentOffset < 0
+            ? text.length
+            : newValue.selection.extentOffset.clamp(0, text.length).toInt();
+        var logical = text.substring(0, cursor).replaceAll(',', '').length;
+        if (oldValue.selection.isCollapsed &&
+            newValue.selection.isCollapsed &&
+            oldValue.text.length == text.length + 1 &&
+            oldValue.text.replaceAll(',', '') == raw &&
+            oldValue.selection.extentOffset == cursor + 1 &&
+            logical > 0) {
+          raw = raw.substring(0, logical - 1) + raw.substring(logical);
+          logical--;
+        }
+        final valid = currency == 'KHR'
+            ? RegExp(r'^\d{0,12}$').hasMatch(raw)
+            : RegExp(r'^\d{0,12}(\.\d{0,2})?$').hasMatch(raw);
+        if (!valid) return oldValue;
+        final formatted = _groupAmount(raw);
+        var offset = 0;
+        var count = 0;
+        while (offset < formatted.length && count < logical) {
+          if (formatted[offset] != ',') count++;
+          offset++;
+        }
+        return TextEditingValue(
+          text: formatted,
+          selection: TextSelection.collapsed(offset: offset),
+        );
+      });
+
   Decimal? _amount(String mode) {
     final value = _inputs[mode]!.text.trim().replaceAll(',', '');
     if (value.isEmpty) return Decimal.zero;
@@ -114,8 +152,14 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
   Decimal? _convert(Decimal amount, String from, String to) =>
       from == to ? amount : widget.exchange?.convert(amount, from, to);
 
-  List<String> get _activeModes => _split
-      ? (_profileAvailable ? _profileModes : [MixedCashTender.usdMode, MixedCashTender.khrMode]) : [_selectedMode];
+  List<String> get _splitEligibleModes => _profileAvailable
+      ? _profileModes
+      : [MixedCashTender.usdMode, MixedCashTender.khrMode].where(_enabled).toList();
+
+  List<String> get _activeModes => _split ? _splitModes : [_selectedMode];
+
+  List<String> get _availableSplitModes => _splitEligibleModes
+      .where((mode) => !_splitModes.contains(mode)).toList();
 
   Map<String, double>? get _tenders {
     final result = <String, double>{};
@@ -141,18 +185,57 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
   }
 
   void _selectSplit() {
-    if (!_mixedAvailable) return;
+    if (!_mixedAvailable || _split) return;
+    final eligible = _splitEligibleModes;
+    if (eligible.isEmpty) return;
+    final initial = eligible.contains(_selectedMode) ? _selectedMode :
+        eligible.firstWhere((mode) => _cash(mode) && _currency(mode) == widget.currency,
+            orElse: () => eligible.first);
     setState(() {
       _split = true;
+      _splitModes
+        ..clear()
+        ..add(initial);
       _manualConfirmed = false;
       _changeMode = null;
       for (final entry in _inputs.entries) {
-        if (_profileAvailable ? !_profileModes.contains(entry.key) :
-            entry.key != MixedCashTender.usdMode && entry.key != MixedCashTender.khrMode) {
-          entry.value.clear();
-        }
+        if (entry.key != initial) entry.value.clear();
       }
       _changeCurrency = widget.currency;
+    });
+  }
+
+  void _addSplitPayment() {
+    final available = _availableSplitModes;
+    if (available.isEmpty) return;
+    setState(() {
+      final mode = available.first;
+      _inputs[mode]!.clear();
+      _splitModes.add(mode);
+      _manualConfirmed = false;
+    });
+  }
+
+  void _replaceSplitPayment(String previous, String next) {
+    if (previous == next || !_availableSplitModes.contains(next)) return;
+    final index = _splitModes.indexOf(previous);
+    if (index < 0) return;
+    setState(() {
+      _inputs[previous]!.clear();
+      _inputs[next]!.clear();
+      _splitModes[index] = next;
+      _manualConfirmed = false;
+      if (_changeMode == previous) _changeMode = null;
+    });
+  }
+
+  void _removeSplitPayment(String mode) {
+    if (_splitModes.length <= 1 || !_splitModes.contains(mode)) return;
+    setState(() {
+      _splitModes.remove(mode);
+      _inputs[mode]!.clear();
+      _manualConfirmed = false;
+      if (_changeMode == mode) _changeMode = null;
     });
   }
 
@@ -185,8 +268,12 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
     }
     if (_mixedAvailable && tenders is Map && tenders.isNotEmpty &&
         (tenders.length > 1 || tenders.keys.any((mode) => _currency(mode.toString()) != widget.currency)) &&
-        tenders.keys.every((mode) => _inputs.containsKey(mode) && _enabled(mode.toString()) && (_cash(mode.toString()) || _profileModes.contains(mode.toString())))) {
+        tenders.keys.every((mode) => _inputs.containsKey(mode) && _enabled(mode.toString()) && (_cash(mode.toString()) || _profileModes.contains(mode.toString()))) &&
+        (tenders.length == 1 || tenders.keys.every((mode) => _splitEligibleModes.contains(mode.toString())))) {
       _split = tenders.length > 1;
+      if (_split) {
+        _splitModes.addAll(tenders.keys.map((mode) => mode.toString()));
+      }
       _selectedMode = tenders.keys.first.toString();
       _changeCurrency = previous?['change_currency']?.toString();
       _changeMode = previous?['change_mode']?.toString();
@@ -238,6 +325,8 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
 
     final selectedInput = _inputs[_selectedMode]!;
     final tenders = _tenders;
+    final effectiveMode = _split && tenders != null && tenders.length == 1
+        ? tenders.keys.first : _selectedMode;
     final mixed = tenders != null && tenders.isNotEmpty &&
         (tenders.length > 1 || _currency(tenders.keys.first) != widget.currency);
     final dynamicPayment = tenders != null && tenders.isNotEmpty &&
@@ -277,7 +366,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
     final canComplete = tenders != null && tenders.isNotEmpty && !invalid &&
         payable > Decimal.zero && nativeChange != null && mixedError == null &&
         (!needsConfirmation || _manualConfirmed) &&
-        (dynamicPayment || mixed || !short && (_cash(_selectedMode) || received == payable));
+        (dynamicPayment || mixed || !short && (_cash(effectiveMode) || received == payable));
 
     void complete() {
       final confirmedChange = nativeChange;
@@ -333,7 +422,11 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                 ])),
               ]),
               const Divider(height: 14),
-              if (_inputs.length > 4)
+              if (_split)
+                Align(alignment: Alignment.centerLeft, child: ChoiceChip(
+                  label: const Text('Single Payment'), selected: false,
+                  onSelected: (_) => _selectMode(_selectedMode)))
+              else if (_inputs.length > 4)
                 DropdownButtonFormField<String>(
                   initialValue: _selectedMode,
                   isExpanded: true,
@@ -379,14 +472,75 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                   child: Text('No available payment method.', style: TextStyle(color: red, fontSize: 12))),
               const SizedBox(height: 10),
               if (_split) ...[
-                for (final mode in _activeModes) Padding(padding: const EdgeInsets.only(bottom: 8),
-                  child: TextField(controller: _inputs[mode],
-                    keyboardType: TextInputType.numberWithOptions(decimal: _currency(mode) == 'USD'),
-                    inputFormatters: [FilteringTextInputFormatter.allow(RegExp(_currency(mode) == 'USD' ? r'[0-9.]' : r'[0-9]'))],
-                    textAlign: TextAlign.right,
-                    decoration: InputDecoration(labelText: '$mode (${_currency(mode)})', hintText: '0',
-                      errorText: _amount(mode) == null ? 'Invalid amount' : null),
-                    onChanged: (_) => setState(() => _manualConfirmed = false), onSubmitted: (_) => complete())),
+                const Row(children: [
+                  Expanded(flex: 5, child: Text('Payment Method',
+                    style: TextStyle(fontSize: 12, color: muted))),
+                  SizedBox(width: 8),
+                  Expanded(flex: 4, child: Text('Amount', textAlign: TextAlign.right,
+                    style: TextStyle(fontSize: 12, color: muted))),
+                  SizedBox(width: 40),
+                ]),
+                const SizedBox(height: 4),
+                for (final mode in _splitModes)
+                  Padding(
+                    key: ValueKey('split-row-$mode'),
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Expanded(flex: 5, child: DropdownButtonFormField<String>(
+                        key: ValueKey('split-method-$mode'),
+                        initialValue: mode,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 10)),
+                        items: [
+                          for (final option in _splitEligibleModes)
+                            if (option == mode || !_splitModes.contains(option))
+                              DropdownMenuItem(value: option,
+                                child: Text('$option (${_currency(option)})', overflow: TextOverflow.ellipsis,
+                                  maxLines: 1, style: const TextStyle(fontSize: 13))),
+                        ],
+                        onChanged: (value) {
+                          if (value != null) _replaceSplitPayment(mode, value);
+                        },
+                      )),
+                      const SizedBox(width: 8),
+                      Expanded(flex: 4, child: TextField(
+                        key: ValueKey('split-amount-$mode'),
+                        controller: _inputs[mode],
+                        keyboardType: TextInputType.numberWithOptions(decimal: _currency(mode) == 'USD'),
+                        inputFormatters: [_amountFormatter(_currency(mode))],
+                        textAlign: TextAlign.right,
+                        decoration: InputDecoration(
+                          hintText: '0',
+                          prefixText: _currency(mode) == 'USD' ? r'$ ' : '៛ ',
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                          errorText: _amount(mode) == null ? 'Invalid amount' : null),
+                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                        onChanged: (_) => setState(() => _manualConfirmed = false),
+                        onSubmitted: (_) => complete(),
+                      )),
+                      SizedBox(width: 40, child: IconButton(
+                        key: ValueKey('split-remove-$mode'),
+                        tooltip: 'Remove payment',
+                        onPressed: _splitModes.length > 1 ? () => _removeSplitPayment(mode) : null,
+                        icon: const Icon(Icons.delete_outline, size: 20),
+                        color: red,
+                      )),
+                    ]),
+                  ),
+                OutlinedButton.icon(
+                  key: const ValueKey('split-add-payment'),
+                  onPressed: _availableSplitModes.isEmpty ? null : _addSplitPayment,
+                  icon: const Icon(Icons.add, size: 18),
+                  label: const Text('Add Payment'),
+                ),
+                const SizedBox(height: 6),
+                Row(children: [
+                  const Expanded(child: Text('Total Received', style: TextStyle(color: muted))),
+                  Text(_money(received, widget.currency), textAlign: TextAlign.right,
+                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16)),
+                ]),
+                const SizedBox(height: 8),
                 if (!dynamicPayment && mixed && change != null && change > Decimal.zero) DropdownButtonFormField<String>(
                   initialValue: changeUnit, decoration: const InputDecoration(labelText: 'Change Currency'),
                   items: const [DropdownMenuItem(value: 'USD', child: Text('USD')),
@@ -402,40 +556,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                 autofocus: true,
                 keyboardType: TextInputType.numberWithOptions(decimal: activeCurrency != 'KHR'),
                 inputFormatters: [
-                  TextInputFormatter.withFunction((oldValue, newValue) {
-                    final text = String.fromCharCodes(newValue.text.runes.map((r) =>
-                      r >= 0x1040 && r <= 0x1049 ? r - 0x1040 + 48 :
-                      r >= 0x17e0 && r <= 0x17e9 ? r - 0x17e0 + 48 : r));
-                    var raw = text.replaceAll(',', '');
-                    final cursor = newValue.selection.extentOffset < 0
-                        ? text.length
-                        : newValue.selection.extentOffset.clamp(0, text.length).toInt();
-                    var logical = text.substring(0, cursor).replaceAll(',', '').length;
-                    if (oldValue.selection.isCollapsed &&
-                        newValue.selection.isCollapsed &&
-                        oldValue.text.length == text.length + 1 &&
-                        oldValue.text.replaceAll(',', '') == raw &&
-                        oldValue.selection.extentOffset == cursor + 1 &&
-                        logical > 0) {
-                      raw = raw.substring(0, logical - 1) + raw.substring(logical);
-                      logical--;
-                    }
-                    final valid = activeCurrency == 'KHR'
-                        ? RegExp(r'^\d{0,12}$').hasMatch(raw)
-                        : RegExp(r'^\d{0,12}(\.\d{0,2})?$').hasMatch(raw);
-                    if (!valid) return oldValue;
-                    final formatted = _groupAmount(raw);
-                    var offset = 0;
-                    var count = 0;
-                    while (offset < formatted.length && count < logical) {
-                      if (formatted[offset] != ',') count++;
-                      offset++;
-                    }
-                    return TextEditingValue(
-                      text: formatted,
-                      selection: TextSelection.collapsed(offset: offset),
-                    );
-                  }),
+                  _amountFormatter(activeCurrency),
                 ],
                 decoration: InputDecoration(
                   labelText: 'Received ($activeCurrency)',
@@ -450,6 +571,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
               ),
               if (dynamicPayment && change != null && change > Decimal.zero && cashModes.isNotEmpty)
                 DropdownButtonFormField<String>(
+                  key: ValueKey('change-mode-$changeMode'),
                   initialValue: changeMode,
                   decoration: const InputDecoration(labelText: 'Return change using'),
                   items: [for (final mode in cashModes)
