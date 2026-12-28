@@ -126,23 +126,48 @@ class LivePaymentService {
     return ReceiptPrinterService.printPdf(bytes, name, await ReceiptPrinterSettings.load());
   }
 
+  static String? _shortServerMessage(Object? value) {
+    if (value is! String) return null;
+    final clean = value.replaceAll(RegExp(r'<[^>]+>'), '')
+        .replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (clean.isEmpty) return null;
+    return clean.length > 360 ? '${clean.substring(0, 360)}…' : clean;
+  }
+
   static String describe(Object error) {
     if (error is FormatException) return error.message.toString();
     if (error is DioException) {
-      final body = error.response?.data;
+      Object? body = error.response?.data;
+      if (body is String) {
+        try {
+          body = jsonDecode(body);
+        } catch (_) {
+          // Do not show arbitrary HTTP/HTML responses to cashiers.
+        }
+      }
       if (body is Map) {
         try {
           final raw = body['_server_messages'];
           final messages = raw is String ? jsonDecode(raw) : raw;
-          if (messages is List && messages.isNotEmpty) {
-            final first = messages.first;
-            final item = first is String ? jsonDecode(first) : first;
-            if (item is Map && item['message'] != null) {
-              return item['message'].toString().replaceAll(RegExp(r'<[^>]+>'), '');
+          if (messages is List) {
+            for (final rawItem in messages) {
+              final item = rawItem is String ? jsonDecode(rawItem) : rawItem;
+              if (item is Map) {
+                final message = _shortServerMessage(item['message']);
+                if (message != null) return message;
+              }
             }
           }
         } catch (_) {
-          // Use the status code when the response does not contain a message.
+          // Fall back to Frappe's exception fields.
+        }
+        final exception = _shortServerMessage(body['exception']);
+        final type = _shortServerMessage(body['exc_type']);
+        if (exception != null) {
+          return 'Payment request failed (HTTP ${error.response?.statusCode ?? "network"}): $exception';
+        }
+        if (type != null) {
+          return 'Payment request failed (HTTP ${error.response?.statusCode ?? "network"}): $type';
         }
       }
       return 'Payment request failed (HTTP ${error.response?.statusCode ?? "network"}).';
