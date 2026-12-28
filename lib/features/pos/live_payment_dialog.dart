@@ -333,11 +333,11 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
         tenders.keys.every((mode) => _profileModes.contains(mode)) &&
         (mixed || tenders.keys.any((mode) => !_cash(mode)));
     final cashModes = dynamicPayment
-        ? tenders!.keys.where(_cash).toList() : <String>[];
+        ? tenders.keys.where(_cash).toList() : <String>[];
     final changeMode = cashModes.contains(_changeMode) ? _changeMode! :
         cashModes.firstWhere((mode) => _currency(mode) == widget.currency,
             orElse: () => cashModes.isEmpty ? '' : cashModes.first);
-    final needsConfirmation = dynamicPayment && tenders!.keys.any((mode) => !_cash(mode));
+    final needsConfirmation = dynamicPayment && tenders.keys.any((mode) => !_cash(mode));
     final changeUnit = dynamicPayment ? (changeMode.isEmpty ? widget.currency : _currency(changeMode)) :
         (mixed ? (_split ? (_changeCurrency ?? widget.currency) : activeCurrency) : widget.currency);
     Decimal? nativeChange = change;
@@ -345,16 +345,16 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
     if (dynamicPayment) {
       nativeChange = null;
       try {
-        final selected = ProfileSplitTender.selected(tenders!, widget.modeDetails);
+        final selected = ProfileSplitTender.selected(tenders, widget.modeDetails);
         if (widget.exchange == null) throw const FormatException('Exchange rate unavailable.');
-        nativeChange = ProfileSplitTender.calculate(tenders!, selected, widget.currency, payable,
+        nativeChange = ProfileSplitTender.calculate(tenders, selected, widget.currency, payable,
             widget.exchange!.usdToKhr, changeMode);
       } on FormatException catch (error) { mixedError = error.message.toString(); }
     } else if (mixed) {
       nativeChange = null;
       try {
         if (!_mixedAvailable || widget.exchange == null) throw const FormatException('Mixed cash not configured.');
-        nativeChange = MixedCashTender.calculate(tenders!, widget.currency, payable,
+        nativeChange = MixedCashTender.calculate(tenders, widget.currency, payable,
             widget.exchange!.usdToKhr, changeUnit);
       } on FormatException catch (error) { mixedError = error.message.toString(); }
     }
@@ -370,7 +370,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
 
     void complete() {
       final confirmedChange = nativeChange;
-      if (!canComplete || tenders == null || confirmedChange == null) return;
+      if (!canComplete || confirmedChange == null) return;
       Navigator.pop(context, <String, dynamic>{
         'tenders': tenders,
         'change_currency': changeUnit,

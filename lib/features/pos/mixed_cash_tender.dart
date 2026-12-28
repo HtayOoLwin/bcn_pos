@@ -26,7 +26,9 @@ class MixedCashTender {
         khr['mixed_cash'] != true || !validMode(usdMode, usd, 'USD') ||
         !validMode(khrMode, khr, 'KHR') || usd['currency'] != 'USD' ||
         khr['currency'] != 'KHR' || usd['clearing_account'] is! String ||
-        usd['clearing_account'] != khr['clearing_account']) return null;
+        usd['clearing_account'] != khr['clearing_account']) {
+      return null;
+    }
     final result = <String, String>{usdMode: usd['account'] as String,
       khrMode: khr['account'] as String, 'BCN POS Clearing': usd['clearing_account'] as String};
     return result.values.toSet().length == 3 && result.values.every((v) => v.isNotEmpty)
@@ -56,7 +58,9 @@ class MixedCashTender {
     try {
       final total = n(snapshot['payable']);
       if ((snapshot['taxes'] as List).isNotEmpty || n(snapshot['discount']) != Decimal.zero ||
-          total != n(snapshot['grand_total'])) return false;
+          total != n(snapshot['grand_total'])) {
+        return false;
+      }
       bool exactBase(Decimal amount) => round(ratio(amount, rate), 'USD') * rate == amount;
       return exactBase(total) && (snapshot['items'] as List).every((row) => exactBase(n(row['net_amount'])));
     } catch (_) { return false; }
