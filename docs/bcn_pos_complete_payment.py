@@ -428,8 +428,12 @@ else:
                 expected_accounts = json.loads(expected_accounts)
             if expected_accounts != mixed_accounts:
                 frappe.throw("Mixed cash accounts changed. Reopen Payment.")
-            received_cash, net_cash, change = mixed_cash_values(tenders, total, currency, rate,
+            # Frappe safe_exec does not expose _unpack_sequence_.
+            mixed_values = mixed_cash_values(tenders, total, currency, rate,
                 change_currency, frappe.form_dict.get("change_amount"), base_total)
+            received_cash = mixed_values[0]
+            net_cash = mixed_values[1]
+            change = mixed_values[2]
             mode = "BCN POS Clearing"
             account_name = mixed_accounts[mode]
             payment_type = "General"

@@ -27,6 +27,24 @@ def function(script, name):
     return env[name]
 
 class MixedCashTest(unittest.TestCase):
+    def test_scripts_do_not_require_restricted_unpack_sequence(self):
+        for script in SCRIPTS:
+            tree = ast.parse((ROOT / "docs" / script).read_text(encoding="utf-8"))
+            assignments = [node for node in ast.walk(tree) if isinstance(node, ast.Assign)]
+            for node in assignments:
+                for target in node.targets:
+                    self.assertFalse(isinstance(target, (ast.Tuple, ast.List)),
+                        f"{script}:{node.lineno} uses restricted sequence unpacking")
+
+    def test_exact_small_usd_split(self):
+        for script in SCRIPTS:
+            settle = function(script, "mixed_cash_values")
+            received, net, change = settle({"Cash USD": 0.5, "Cash KHR": 1025},
+                0.75, "USD", 4100, "USD", 0, 0.75)
+            self.assertEqual(received, {"USD": 0.5, "KHR": 1025})
+            self.assertEqual(net, received)
+            self.assertEqual(change, 0)
+
     def test_online_and_offline_settlement(self):
         for script in SCRIPTS:
             settle = function(script, "mixed_cash_values")
