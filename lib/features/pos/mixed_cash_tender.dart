@@ -11,14 +11,14 @@ class MixedCashTender {
   static Decimal ratio(Decimal a, Decimal b) =>
       (a / b).toDecimal(scaleOnInfinitePrecision: 16);
   static bool validMode(Object? mode, Object? detail, String currency) =>
-      mode is String && detail is Map && detail['enabled'] == true &&
+      (ProfileSplitTender.valid(detail)) || (mode is String && detail is Map && detail['enabled'] == true &&
       detail['type'] == 'Cash' && detail['account'] is String &&
       (detail['account'] as String).isNotEmpty &&
       (detail['currency'] == currency ||
        (detail['mixed_cash'] == true && detail['clearing_account'] is String &&
         (detail['clearing_account'] as String).isNotEmpty &&
         (mode == usdMode && detail['currency'] == 'USD' ||
-         mode == khrMode && detail['currency'] == 'KHR')));
+         mode == khrMode && detail['currency'] == 'KHR'))));
 
   static Map<String, String>? accounts(Map<String, dynamic> details) {
     final usd = details[usdMode], khr = details[khrMode];
@@ -92,6 +92,94 @@ class MixedCashTender {
     if (netUsd + round(ratio(netKhr, rate), 'USD') != base ||
         round(currency == 'USD' ? netUsd + ratio(netKhr, rate) : netUsd * rate + netKhr, currency) != total) {
       throw const FormatException('Payment rounding does not balance. Use exact payment.');
+    }
+    return change;
+  }
+}
+
+
+/// POS Profile-driven split. Existing v1 cash payloads remain unchanged.
+class ProfileSplitTender {
+  static bool valid(Object? raw) => raw is Map &&
+      raw['profile_split'] == true && raw['enabled'] == true &&
+      (raw['currency'] == 'USD' || raw['currency'] == 'KHR') &&
+      const ['Cash', 'Bank', 'General'].contains(raw['type']) &&
+      raw['account'] is String && (raw['account'] as String).isNotEmpty;
+
+  static Map<String, dynamic> selected(Map tenders, Map details) {
+    final result = <String, dynamic>{};
+    for (final mode in tenders.keys) {
+      if (mode is! String || !valid(details[mode])) {
+        throw const FormatException('Invalid configured payment method.');
+      }
+      result[mode] = {
+        'account': details[mode]['account'],
+        'currency': details[mode]['currency'],
+        'type': details[mode]['type'],
+      };
+    }
+    return result;
+  }
+
+  static bool manual(Map modes) => modes.values.any((m) => m['type'] != 'Cash');
+
+  static Decimal calculate(Map tenders, Map modes, String currency, Decimal total,
+      Decimal rate, String changeMode) {
+    if (tenders.isEmpty || currency != 'USD' && currency != 'KHR' ||
+        rate <= Decimal.zero || total <= Decimal.zero ||
+        tenders.keys.any((mode) => !modes.containsKey(mode))) {
+      throw const FormatException('Invalid split payment.');
+    }
+    final received = <String, Decimal>{};
+    var equivalent = Decimal.zero;
+    for (final entry in tenders.entries) {
+      final mode = entry.key.toString();
+      final unit = modes[mode]['currency'].toString();
+      final amount = MixedCashTender.n(entry.value);
+      if (!const ['USD', 'KHR'].contains(unit) ||
+          amount <= Decimal.zero || amount > Decimal.parse('1000000000000') ||
+          !MixedCashTender.exact(amount, unit)) {
+        throw const FormatException('Invalid tender amount.');
+      }
+      received[mode] = amount;
+      equivalent += unit == 'USD' ? amount * rate : amount;
+    }
+    final excess = equivalent - (currency == 'USD' ? total * rate : total);
+    if (excess < Decimal.zero) throw const FormatException('Insufficient payment.');
+    final net = Map<String, Decimal>.from(received);
+    var change = Decimal.zero;
+    if (excess > Decimal.zero) {
+      final info = modes[changeMode];
+      if (!net.containsKey(changeMode) || info == null || info['type'] != 'Cash') {
+        throw const FormatException('Select a received cash method for change.');
+      }
+      final unit = info['currency'].toString();
+      change = MixedCashTender.round(unit == 'USD' ? MixedCashTender.ratio(excess, rate) : excess, unit);
+      if (change > net[changeMode]!) {
+        throw const FormatException('Change cannot exceed cash received.');
+      }
+      net[changeMode] = net[changeMode]! - change;
+    }
+    var base = Decimal.zero;
+    var actual = Decimal.zero;
+    final cross = modes.values.any((m) => m['currency'] != currency);
+    if (cross && modes.values.map((m) => m['account']).toSet().length != modes.length) {
+      throw const FormatException('Cross-currency methods need distinct accounts.');
+    }
+    for (final entry in net.entries) {
+      final unit = modes[entry.key]['currency'].toString();
+      final converted = unit == 'USD' ? entry.value : MixedCashTender.ratio(entry.value, rate);
+      final rounded = MixedCashTender.round(converted, 'USD');
+      if (currency == 'KHR' && !cross && rounded * rate != entry.value) {
+        throw const FormatException('KHR split amounts must convert to exact USD cents.');
+      }
+      base += rounded;
+      actual += unit == currency ? entry.value :
+          currency == 'KHR' ? entry.value * rate : MixedCashTender.ratio(entry.value, rate);
+    }
+    final expected = currency == 'USD' ? total : MixedCashTender.round(MixedCashTender.ratio(total, rate), 'USD');
+    if (base != expected || MixedCashTender.round(actual, currency) != total) {
+      throw const FormatException('Split does not balance. Use exact payment.');
     }
     return change;
   }

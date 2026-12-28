@@ -43,12 +43,19 @@ class OfflineReceipt {
     final change = _number(payload['change_amount']);
     final changeCurrency = payload['change_currency']?.toString() ?? '';
     final mixed = payload['expected_accounts'] != null;
+    final dynamicModes = payload['expected_modes'] == null ? null : _map(payload['expected_modes']);
     if ((currency != 'KHR' && currency != 'USD') ||
         payable != _number(payload['expected_total']) || payable <= Decimal.zero ||
         tenders.isEmpty) {
       throw const FormatException('Stored receipt payment amounts do not match.');
     }
-    if (mixed) {
+    if (dynamicModes != null) {
+      if (ProfileSplitTender.manual(dynamicModes) && payload['manual_confirmed'] != 1 ||
+          ProfileSplitTender.calculate(tenders, dynamicModes, currency, payable,
+            _number(payload['expected_rate']), payload['change_mode']?.toString() ?? '') != change) {
+        throw const FormatException('Stored profile split payment does not match.');
+      }
+    } else if (mixed) {
       if (MixedCashTender.calculate(tenders, currency, payable,
           _number(payload['expected_rate']), changeCurrency) != change) {
         throw const FormatException('Stored mixed payment does not match.');
@@ -76,7 +83,7 @@ class OfflineReceipt {
     }
     final lines = <List<String>>[
       [local['company']?.toString() ?? company],
-      ['OFFLINE CASH RECEIPT${copy ? " - COPY" : ""}'],
+      ['OFFLINE ${dynamicModes != null ? "PAYMENT" : "CASH"} RECEIPT${copy ? " - COPY" : ""}'],
       ['Local payment record - not an ERPNext invoice'],
       ['Request: $id'],
       ['${payload["posting_date"]}  ${payload["posting_time"]}'],
@@ -115,9 +122,9 @@ class OfflineReceipt {
     lines.addAll([
       ['TOTAL $currency', money(payable)],
       for (final entry in tenders.entries)
-        ['Received (${entry.key})', money(entry.value, mixed ? entry.key.substring(entry.key.length - 3) : currency)],
+        ['Received (${entry.key})', money(entry.value, dynamicModes != null ? dynamicModes[entry.key]['currency'].toString() : mixed ? entry.key.substring(entry.key.length - 3) : currency)],
       ['Change $changeCurrency', money(change, changeCurrency)],
-      if (mixed) ['Rate USD/KHR', payload['expected_rate'].toString()],
+      if (mixed || dynamicModes != null) ['Rate USD/KHR', payload['expected_rate'].toString()],
       ['Thank you'],
     ]);
     return lines;
@@ -234,3 +241,4 @@ class OfflineReceipt {
       ReceiptPrinterService.printPdf(await buildPdf(settings),
           'Offline receipt $id', settings, preserveWidth: true);
 }
+

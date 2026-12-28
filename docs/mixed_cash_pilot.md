@@ -37,3 +37,35 @@ USD and KHR cash may settle one USD or KHR bill without changing customer curren
 ## Troubleshooting disabled cash buttons
 
 On the updated payment dialog, a disabled Cash USD/KHR button displays the first failed mixed cash prerequisite. On earlier clients, hover over the disabled button. Update `bcn_pos_complete_payment` and `bcn_pos_offline_price_book`; refresh offline price books. No eligibility checks have been relaxed. Check the exact Server Script document names (not merely API methods), marker, Company clearing account, the three POS Profile modes, account type/currency/mappings, fresh shift snapshot and cashier Journal Entry permission. KHR consolidation/rounding ineligibility is shown separately. If a previous app/API returns only "Payment account currency differs from invoice currency", verify that the modified scripts and current client are actually deployed.
+
+
+## Profile split v2 (test rollout)
+
+The new client advertises profile_split_version=2. The current v1 cash flow
+and previously saved v1 outbox payloads continue to work. The new dynamic
+split is advertised only after all four API scripts and all four guards
+contain the v2 marker. Close old shifts and sync pending sales before updating.
+
+- Configure only enabled Mode of Payment records assigned to the POS Profile.
+  Cash must map to a native Cash ledger; Bank and General manual modes need a
+  native Bank ledger. Only USD/KHR are supported; provider-dependent Phone
+  modes remain unavailable. Use a distinct dedicated USD Bank-type ledger
+  for the internal General clearing mode, never a cashier tender.
+- Cashier confirms externally received bank/card/QR payment; offline confirmation
+  is an attestation, not payment gateway verification. No automatic gateway
+  charge or approval is attempted.
+- Same-currency split makes POS Invoice payment rows directly. Cross-currency
+  split uses a dedicated clearing payment and paired native Journal Entry;
+  selected cross-currency methods must map to distinct ledgers. Change can
+  only be deducted from one received cash method. No zero/negative tenders.
+- USD and KHR amount precision and existing exact KHR consolidation requirements
+  remain. Additional KHR methods other than Cash KHR require zero opening
+  amounts for this pilot. Use the new closing screen for all mixed shifts;
+  the physical per-mode count and historical base reconciliation are separate.
+  Do not use standard cancel/return for new split transactions.
+- Deploy the four guard scripts, then all four APIs, update Flutter and refresh
+  offline data. Verify actual ERPNext posting, closing GL and consolidated
+  clearing zeros, offline duplicate protection and receipt formats before
+  production. No live deployment is implied.
+- New mixed tender metadata is split_modes, split_received, split_net and
+  change_mode; update custom print formats if they rely on v1-only cash keys.

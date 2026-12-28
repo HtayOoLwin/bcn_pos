@@ -186,5 +186,92 @@ class MixedCashDiagnosticsTest(unittest.TestCase):
             self.assertEqual(details["Cash KHR"]["reason"], "")
             self.assertTrue(details["Cash USD"]["mixed_cash"])
 
+
+
+class ProfileSplitSettlementTest(unittest.TestCase):
+    def modes(self):
+        return {
+            "USD till": {"currency": "USD", "type": "Cash", "account": "USD Cash"},
+            "ABA": {"currency": "USD", "type": "Bank", "account": "ABA USD"},
+            "KHQR": {"currency": "KHR", "type": "General", "account": "KHQR KHR"},
+        }
+
+    def test_profile_split_online_and_offline(self):
+        for script in SCRIPTS:
+            settle = function(script, "profile_split_values")
+            for tender, total, expected_cross in (
+                    ({"USD till": 20, "ABA": 80}, 100, False),
+                    ({"USD till": 20, "ABA": 60, "KHQR": 82000}, 100, True),
+                    ({"KHQR": 3075}, 0.75, True)):
+                with self.subTest(script=script, tender=tender):
+                    result = settle(tender, self.modes(), "USD", total, 4100, "", 0, total)
+                    self.assertEqual(result["cross"], expected_cross)
+                    self.assertEqual(result["net"], tender)
+
+    def test_change_from_cash_only(self):
+        for script in SCRIPTS:
+            settle = function(script, "profile_split_values")
+            result = settle({"USD till": 25, "ABA": 80}, self.modes(), "USD", 100, 4100, "USD till", 5, 100)
+            self.assertEqual(result["net"], {"USD till": 20, "ABA": 80})
+            for change_mode in ("ABA", ""):
+                with self.assertRaises(Rejected):
+                    settle({"USD till": 25, "ABA": 80}, self.modes(), "USD", 100, 4100, change_mode, 5, 100)
+
+    def test_rejects_unknown_or_unbalanced_mode(self):
+        for script in SCRIPTS:
+            settle = function(script, "profile_split_values")
+            for tender in ({"Unconfigured": 100}, {"ABA": 99}, {"KHQR": 410000.1}):
+                with self.assertRaises(Rejected):
+                    settle(tender, self.modes(), "USD", 100, 4100, "", 0, 100)
+
+    def test_khr_direct_split_exact_conversion(self):
+        modes = {"A": {"currency": "KHR", "type": "Cash"}, "B": {"currency": "KHR", "type": "Bank"}}
+        for script in SCRIPTS:
+            settle = function(script, "profile_split_values")
+            result = settle({"A": 20500, "B": 20500}, modes, "KHR", 41000, 4100, "", 0, 10)
+            self.assertFalse(result["cross"])
+            with self.assertRaises(Rejected):
+                settle({"A": 20501, "B": 20499}, modes, "KHR", 41000, 4100, "", 0, 10)
+
+
+class ProfileSplitClosingGuardTest(unittest.TestCase):
+    def run_guard(self, wrong=False):
+        opening = Row(name="OPEN", balance_details=[
+            Row(mode_of_payment="ABA", opening_amount=0),
+            Row(mode_of_payment="KHQR", opening_amount=0)])
+        source = Row(name="SPLIT", currency="USD", change_amount=0, payments=[
+            Row(mode_of_payment="BCN POS Clearing", amount=100, base_amount=100)],
+            custom_bcn_tender_details=json.dumps({
+                "strategy": "bcn_mixed_currency_v1", "profile_split_version": 2,
+                "opening_entry": "OPEN", "journal_entry": "JV",
+                "split_net": {"ABA": 80, "KHQR": 82000},
+                "split_modes": {"ABA": {"currency": "USD", "account": "ABA Bank"},
+                                "KHQR": {"currency": "KHR", "account": "KHQR Bank"}}
+            }))
+        docs = {"OPEN": opening, "SPLIT": source}
+        frappe = Row(get_doc=lambda dt, name: docs[name],
+                     db=Row(exists=lambda dt, filters: filters["name"] == "JV"),
+                     utils=Row(flt=flt), throw=reject)
+        snapshot = {"version": 2, "opening_entry": "OPEN", "mixed_cash": {
+            "invoice_refs": ["SPLIT"], "profile_cross_refs": ["SPLIT"], "clearing_base": 100,
+            "profile_journal": {"ABA": {"currency": "USD", "account": "ABA Bank", "net": 80},
+                                "KHQR": {"currency": "KHR", "account": "KHQR Bank", "net": 82000}}},
+            "rows": [{"mode_of_payment": "ABA", "currency": "USD", "opening_amount": 0, "expected_amount": 80},
+                     {"mode_of_payment": "KHQR", "currency": "KHR", "opening_amount": 0, "expected_amount": 82000}],
+            "counted_native": {"ABA": 80, "KHQR": 81999 if wrong else 82000}}
+        closing = Row(pos_opening_entry="OPEN", pos_invoices=[Row(pos_invoice="SPLIT")],
+                      payment_reconciliation=[Row(mode_of_payment="BCN POS Clearing", opening_amount=0,
+                         expected_amount=100, closing_amount=100, difference=0)],
+                      custom_bcn_cash_snapshot=json.dumps(snapshot))
+        exec((ROOT / "docs" / "bcn_pos_clearing_closing_guard.py").read_text(),
+             {"frappe": frappe, "doc": closing, "json": json})
+
+    def test_profile_modes_close_without_named_cash_modes(self):
+        self.run_guard()
+
+    def test_profile_counts_must_match(self):
+        with self.assertRaises(Rejected):
+            self.run_guard(wrong=True)
+
 if __name__ == "__main__":
     unittest.main()

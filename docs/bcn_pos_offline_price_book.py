@@ -10,6 +10,76 @@ def mixed_cash_unavailable(mode_details, reason):
             mode_details[mode]["reason"] = "Mixed cash unavailable: " + reason
     return None
 
+# BCN profile split v2: keep v1 requests compatible.
+def profile_split_config(profile, opening, invoice, mode_details, allow_cross):
+    if frappe.utils.cint(frappe.form_dict.get("profile_split_version")) != 2:
+        return {}
+    # Only advertise dynamic settlement once matching checkout/closing guards
+    # and sync have been deployed together.
+    for method in ("bcn_pos_shift", "bcn_pos_complete_payment", "bcn_pos_sync_offline_sales", "bcn_pos_offline_price_book"):
+        source = frappe.db.get_value("Server Script", {"api_method": method, "disabled": 0}, "script")
+        if not source or "BCN profile split v2" not in source:
+            return {}
+    for name in ("BCN POS Clearing Invoice Submit Guard", "BCN POS Clearing Invoice Cancel Guard", "BCN POS Clearing Journal Cancel Guard", "BCN POS Clearing Closing Guard"):
+        guard = frappe.db.get_value("Server Script", name, ["disabled", "script"], as_dict=True)
+        if not guard or guard.disabled or "BCN profile split v2" not in (guard.script or ""):
+            return {}
+    if not frappe.get_meta("POS Closing Entry").get_field("custom_bcn_cash_snapshot"):
+        return {}
+    if not frappe.get_meta("POS Opening Entry").get_field("custom_bcn_native_cash_snapshot"):
+        return {}
+    clearing = frappe.db.get_value("Company", profile.company, "custom_default_pos_clearing_account") if frappe.get_meta("Company").get_field("custom_default_pos_clearing_account") else ""
+    rows = [p for p in invoice.payments if p.mode_of_payment == "BCN POS Clearing"]
+    clearing_ok = False
+    if allow_cross and clearing and len(rows) == 1 and rows[0].account == clearing and rows[0].type == "General":
+        a = frappe.db.get_value("Account", clearing, ["company", "root_type", "account_type", "account_currency", "disabled", "is_group"], as_dict=True)
+        mop = frappe.get_doc("Mode of Payment", "BCN POS Clearing")
+        clearing_ok = bool(a and a.company == profile.company and a.root_type == "Asset" and a.account_type == "Bank" and a.account_currency == "USD" and not a.disabled and not a.is_group and mop.enabled and mop.type == "General" and [r.default_account for r in mop.accounts if r.company == profile.company] == [clearing])
+        if clearing_ok:
+            try:
+                probe = frappe.get_doc({"doctype": "Journal Entry", "company": profile.company})
+                probe.check_permission("create")
+                probe.check_permission("submit")
+            except Exception:
+                clearing_ok = False
+    result = {}
+    for mode in mode_details:
+        matches = [p for p in invoice.payments if p.mode_of_payment == mode]
+        if len(matches) != 1:
+            continue
+        p = matches[0]
+        a = frappe.db.get_value("Account", p.account, ["company", "root_type", "account_type", "account_currency", "disabled", "is_group"], as_dict=True) if p.account else None
+        mop = frappe.get_doc("Mode of Payment", mode)
+        if (not a or a.company != profile.company or a.root_type != "Asset" or a.disabled or a.is_group or a.account_currency not in ("USD", "KHR")
+                or not mop.enabled or mop.type not in ("Cash", "Bank", "General") or p.type != mop.type
+                or a.account_type != ("Cash" if mop.type == "Cash" else "Bank")
+                or [r.default_account for r in mop.accounts if r.company == profile.company] != [p.account]
+                or p.account == clearing):
+            continue
+        openings = [r for r in opening.balance_details if r.mode_of_payment == mode]
+        if len(openings) != 1:
+            continue
+        if a.account_currency == "KHR":
+            if mode == "Cash KHR":
+                native = json.loads(opening.get("custom_bcn_native_cash_snapshot") or "{}")
+                if (openings[0].opening_amount and not native) or (native and (native.get("account") != p.account or native.get("version") != 1)):
+                    continue
+            elif openings[0].opening_amount:
+                # Additional foreign methods must start at zero until a
+                # generalized opening snapshot is introduced.
+                continue
+        if a.account_currency != invoice.currency and not clearing_ok:
+            continue
+        # KHR split is allowed only for proven exact USD-cent invoice rows.
+        if invoice.currency == "KHR" and not allow_cross:
+            continue
+        result[mode] = {"account": p.account, "currency": a.account_currency, "type": mop.type}
+        mode_details[mode].update({"enabled": True, "reason": "", "profile_split": True,
+            "currency": a.account_currency, "type": mop.type, "account": p.account,
+            "profile_clearing": clearing if clearing_ok else ""})
+    return result
+
+
 def mixed_cash_config(profile, opening, invoice, mode_details):
     if frappe.utils.cint(frappe.form_dict.get("mixed_cash_version")) != 1:
         return mixed_cash_unavailable(mode_details, "Update the POS app (mixed cash version 1 required)")
@@ -432,6 +502,7 @@ if items:
         info["enabled"] = True
         info["reason"] = ""
     mixed_cash_config(profile, opening, invoice, mode_details)
+    profile_modes = profile_split_config(profile, opening, invoice, mode_details, True)
     if not modes:
         frappe.throw("No payment methods configured in POS Profile")
 
@@ -463,7 +534,7 @@ if items:
             "precision": frappe.utils.cint(tax.precision("tax_amount"))})
     cash_modes = []
     for mode in modes:
-        if mode_details[mode]["enabled"] and mode_details[mode]["type"] == "Cash":
+        if mode_details[mode]["enabled"] and (mode_details[mode]["type"] == "Cash" or mode in profile_modes):
             cash_modes.append(mode)
     if not cash_modes:
         frappe.throw("No same-currency Cash mode available")
@@ -665,3 +736,4 @@ if not page and (promotion_only or frappe.utils.cint(frappe.form_dict.get("inclu
     result["promotion_quotes"] = promotion_quotes
     result["promotion_diagnostics"] = promotion_diagnostics
 frappe.response["message"] = result
+

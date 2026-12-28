@@ -641,7 +641,7 @@ class OfflinePriceBookService {
       final id = const Uuid().v4();
       final response = await session.client.post<Map<String, dynamic>>(
         'api/method/bcn_pos_offline_price_book',
-        data: {'request_id': id, 'mixed_cash_version': 1, 'pos_profile': setup.profile,
+        data: {'request_id': id, 'mixed_cash_version': 1, 'profile_split_version': 2, 'pos_profile': setup.profile,
           'opening_entry': setup.openingEntry, 'customer': customer,
           'promotion_only': 1, 'include_promotion_quotes': 1,
           'price_sync_mode': current.policy['price_sync_mode'] ?? 'verified_v1'},
@@ -850,7 +850,7 @@ class OfflinePriceBookService {
       try {
         response = await session.client.post<Map<String, dynamic>>(
           'api/method/bcn_pos_offline_price_book',
-          data: {'request_id': id, 'mixed_cash_version': 1, 'pos_profile': setup.profile,
+          data: {'request_id': id, 'mixed_cash_version': 1, 'profile_split_version': 2, 'pos_profile': setup.profile,
             'opening_entry': setup.openingEntry, 'customer': customer,
             'after': after, 'page_size': pageSize,
             'check_revision': checkRevision ? 1 : 0,
@@ -1031,3 +1031,4 @@ class OfflinePriceBookService {
     return prices.length;
   }
 }
+

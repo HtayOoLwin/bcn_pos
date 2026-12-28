@@ -2150,6 +2150,7 @@ class _LiveCartPageState extends State<LiveCartPage> {
           final basePayload = <String, dynamic>{
             'request_id': requestId,
             'mixed_cash_version': 1,
+            'profile_split_version': 2,
             'pos_profile': widget.setup.profile,
             'opening_entry': widget.setup.openingEntry,
             'customer': _customer.code,
@@ -2198,14 +2199,21 @@ class _LiveCartPageState extends State<LiveCartPage> {
           final nativeTenders = tender['tenders'] as Map;
           final details = Map<String, dynamic>.from(modeDetails);
           final mixed = nativeTenders.length > 1 || details[nativeTenders.keys.first]?['currency'] != currency;
-          final mixedAccounts = mixed ? MixedCashTender.accounts(details) : null;
-          if (mixed && mixedAccounts == null) throw const FormatException('Mixed cash configuration unavailable.');
+          final dynamicPayment = tender['profile_split_version'] == 2;
+          final selectedModes = dynamicPayment ? ProfileSplitTender.selected(nativeTenders, details) : null;
+          final mixedAccounts = mixed && !dynamicPayment ? MixedCashTender.accounts(details) : null;
+          final cross = nativeTenders.keys.any((mode) => details[mode]?['currency'] != currency);
+          if (mixed && !dynamicPayment && mixedAccounts == null) throw const FormatException('Mixed cash configuration unavailable.');
           final payload = <String, dynamic>{
             ...basePayload,
             'expected_total': total.toString(),
             'expected_currency': currency,
             'expected_rate': rate.toString(),
-            if (mixed) 'expected_accounts': jsonEncode(mixedAccounts),
+            if (mixed && !dynamicPayment) 'expected_accounts': jsonEncode(mixedAccounts),
+            if (dynamicPayment) 'expected_modes': jsonEncode(selectedModes),
+            if (dynamicPayment && cross) 'expected_clearing': details[nativeTenders.keys.first]['profile_clearing'],
+            if (dynamicPayment) 'change_mode': tender['change_mode'],
+            if (dynamicPayment) 'manual_confirmed': tender['manual_confirmed'],
             'tenders': jsonEncode(tender['tenders']),
             'change_currency': tender['change_currency'],
             'change_amount': tender['change_amount'],

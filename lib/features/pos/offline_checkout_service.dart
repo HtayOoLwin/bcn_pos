@@ -29,9 +29,9 @@ class OfflineQuote {
     if (!MixedCashTender.eligible(currency, rate, snapshot)) {
       for (final key in result.keys.toList()) {
         final raw = result[key];
-        if (raw is Map && raw['mixed_cash'] == true) {
-          final detail = Map<String, dynamic>.from(raw)..remove('mixed_cash')..remove('clearing_account');
-          if (detail['currency'] != currency) detail['enabled'] = false;
+        if (raw is Map && (raw['mixed_cash'] == true || raw['profile_split'] == true)) {
+          final detail = Map<String, dynamic>.from(raw)..remove('mixed_cash')..remove('clearing_account')..remove('profile_split')..remove('profile_clearing');
+          if (detail['currency'] != currency || detail['type'] != 'Cash') detail['enabled'] = false;
           result[key] = detail;
         }
       }
@@ -77,7 +77,7 @@ class OfflineCheckoutService {
       ..remove('local_receipt');
     final response = await session.client.post<Map<String, dynamic>>(
       'api/method/bcn_pos_sync_offline_sales',
-      data: {...serverPayload, 'mixed_cash_version': 1, 'action': action},
+      data: {...serverPayload, 'mixed_cash_version': 1, if (action == 'quote') 'profile_split_version': 2, 'action': action},
       options: Options(contentType: Headers.jsonContentType,
         sendTimeout: const Duration(seconds: 15),
         receiveTimeout: const Duration(seconds: 30)),
@@ -173,8 +173,17 @@ class OfflineCheckoutService {
     final mixed = tenders.length > 1 || quote.modeDetails[mode]['currency'] != quote.currency;
     final changeCurrency = tender['change_currency']?.toString() ?? '';
     final change = Decimal.parse(tender['change_amount'].toString());
+    final dynamicPayment = tender['profile_split_version'] == 2;
+    Map<String, dynamic>? selectedModes;
     Map<String, String>? accounts;
-    if (mixed) {
+    if (dynamicPayment) {
+      selectedModes = ProfileSplitTender.selected(tenders, quote.modeDetails);
+      if (ProfileSplitTender.manual(selectedModes) && tender['manual_confirmed'] != 1 ||
+          ProfileSplitTender.calculate(tenders, selectedModes, quote.currency, quote.total,
+              quote.rate, tender['change_mode']?.toString() ?? '') != change) {
+        throw const FormatException('Invalid profile split payment.');
+      }
+    } else if (mixed) {
       accounts = MixedCashTender.accounts(quote.modeDetails);
       if (accounts == null || !MixedCashTender.eligible(quote.currency, quote.rate, quote.snapshot) ||
           MixedCashTender.calculate(tenders, quote.currency, quote.total, quote.rate, changeCurrency) != change) {
@@ -196,7 +205,14 @@ class OfflineCheckoutService {
       'expected_total': quote.total.toString(),
       'expected_rate': quote.rate.toString(),
       'expected_snapshot': jsonEncode(quote.snapshot),
-      if (mixed) 'expected_accounts': jsonEncode(accounts) else 'expected_account': quote.modeDetails[mode]['account'],
+      if (dynamicPayment) ...{
+        'profile_split_version': 2,
+        'expected_modes': jsonEncode(selectedModes),
+        if (tenders.keys.any((m) => quote.modeDetails[m]['currency'] != quote.currency))
+          'expected_clearing': quote.modeDetails[mode]['profile_clearing'],
+        'manual_confirmed': tender['manual_confirmed'],
+        'change_mode': tender['change_mode'],
+      } else if (mixed) 'expected_accounts': jsonEncode(accounts) else 'expected_account': quote.modeDetails[mode]['account'],
       'tenders': jsonEncode(tenders),
       'change_currency': changeCurrency, 'change_amount': tender['change_amount'],
       'remark': tender['remark'] ?? '',
@@ -231,3 +247,4 @@ class OfflineCheckoutService {
     }
   }
 }
+
