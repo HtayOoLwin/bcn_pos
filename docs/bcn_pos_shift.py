@@ -1,3 +1,4 @@
+# BCN drawer change v1
 # BCN profile KHR projection v1
 # BCN profile split v2
 # BCN mixed cash v1
@@ -396,7 +397,8 @@ elif action in ("summary", "close", "status"):
                             info = details["split_modes"][mode_name]
                             unit = info["currency"]
                             value = frappe.utils.flt(details["split_net"][mode_name], 0 if unit == "KHR" else 2)
-                            if value < 0 or mode_name not in balances or unit not in ("USD", "KHR"):
+                            if (mode_name not in balances or unit not in ("USD", "KHR")
+                                    or (value < 0 and (details.get("drawer_change_version") != 1 or mode_name != details.get("change_mode") or info["type"] != "Cash"))):
                                 frappe.throw("Invalid split settlement mode on " + invoice.name)
                             if mode_name not in profile_journal:
                                 profile_journal[mode_name] = {"currency": unit, "account": info["account"], "net": 0}

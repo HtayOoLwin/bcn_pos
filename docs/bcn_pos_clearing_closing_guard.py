@@ -1,3 +1,4 @@
+# BCN drawer change v1
 # BCN profile split v2
 # BCN mixed cash v1
 # Server Script: DocType Event / POS Closing Entry / Before Submit
@@ -67,7 +68,10 @@ if not opening.get("custom_bcn_cash_snapshot"):
                     record = profile_net[mode]
                     if record["currency"] != info["currency"] or record["account"] != info["account"]:
                         frappe.throw("Split account mapping changed inside shift")
-                    record["net"] = record["net"] + frappe.utils.flt(details["split_net"][mode])
+                    value = frappe.utils.flt(details["split_net"][mode])
+                    if value < 0 and (details.get("drawer_change_version") != 1 or mode != details.get("change_mode") or info["type"] != "Cash"):
+                        frappe.throw("Invalid signed cash change in shift")
+                    record["net"] = record["net"] + value
             else:
                 for unit in ("USD", "KHR"):
                     journal_net[unit] = journal_net[unit] + frappe.utils.flt(details["net"][unit])

@@ -88,3 +88,23 @@ and shift closing on a demo site before rollout.
 For KHQR connected to a KHR Bank account, use Mode of Payment Type Bank
 (or General), assign it in POS Profile, sync pending sales, and open a fresh
 shift with a KHQR opening amount of zero. No payment provider is invoked.
+
+## Online drawer change v1
+Deploy the updated complete payment, sync offline sales, offline price book and
+shift APIs, plus Clearing Invoice Submit Guard and Clearing Closing Guard.
+The feature is offered only after all six scripts contain the release marker.
+Use an ordinary BCN shift with native KHR counting and configured cash
+accounts (not a legacy clearing opening); ensure the change drawer has actual
+opening cash or prior recorded receipts. For cash tenders, a return in a
+different drawer may produce a negative native net for that cash method.
+Record the negative net as a Journal Entry credit, not a negative tender,
+and keep the full invoice payable in the clearing POS payment. The submit
+guard checks the opening and prior submitted sales, the signed journal lines,
+the native equivalent and ledger base balance. No non-cash overpayment payout,
+no automatic rounding write-off, no artificial tender. KHR 3100 / USD 1
+returns KHR 1000; USD 0.75 / KHR 4100 returns USD 0.25; USD 0.75 / USD 1
+can return KHR 1025 at 4100. Incompatible rounding or insufficient drawer
+cash is rejected. Existing KHR consolidation guards still apply.
+Online only: cached offline quotes do not offer the new drawer payout
+until offline reservation and reconciliation are implemented. Test actual
+ERPNext journal posting and close-shift GL before enabling in production.

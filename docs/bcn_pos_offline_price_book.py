@@ -1,3 +1,4 @@
+# BCN drawer change v1
 # API Server Script: bcn_pos_offline_price_book / Allow Guest = No
 # Read-only, paginated ERPNext price book for a particular customer and shift.
 # Same-item recursive rules are verified at EOF, once per book.
@@ -42,6 +43,16 @@ def profile_split_config(profile, opening, invoice, mode_details, allow_cross):
                 probe.check_permission("submit")
             except Exception:
                 clearing_ok = False
+    drawer_change = clearing_ok and not opening.get("custom_bcn_cash_snapshot")
+    if drawer_change:
+        for method in ("bcn_pos_complete_payment", "bcn_pos_sync_offline_sales", "bcn_pos_shift", "bcn_pos_offline_price_book"):
+            source = frappe.db.get_value("Server Script", {"api_method": method, "disabled": 0}, "script")
+            if not source or "BCN drawer change v1" not in source:
+                drawer_change = False
+        for name in ("BCN POS Clearing Invoice Submit Guard", "BCN POS Clearing Closing Guard"):
+            guard = frappe.db.get_value("Server Script", name, ["disabled", "script"], as_dict=True)
+            if not guard or guard.disabled or "BCN drawer change v1" not in (guard.script or ""):
+                drawer_change = False
     result = {}
     for mode in mode_details:
         matches = [p for p in invoice.payments if p.mode_of_payment == mode]
@@ -82,7 +93,7 @@ def profile_split_config(profile, opening, invoice, mode_details, allow_cross):
         result[mode] = {"account": p.account, "currency": a.account_currency, "type": mop.type}
         mode_details[mode].update({"enabled": True, "reason": "", "profile_split": True,
             "currency": a.account_currency, "type": mop.type, "account": p.account,
-            "profile_clearing": clearing if clearing_ok else ""})
+            "profile_clearing": clearing if clearing_ok else "", "drawer_change": bool(drawer_change)})
     return result
 
 

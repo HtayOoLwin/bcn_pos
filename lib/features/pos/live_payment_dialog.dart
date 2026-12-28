@@ -288,7 +288,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
     super.initState();
     final previous = widget.previousTender;
     final tenders = previous?['tenders'];
-    if (previous?['change_currency'] == widget.currency && tenders is Map && tenders.length == 1) {
+    if (tenders is Map && tenders.length == 1) {
       final mode = tenders.keys.first.toString();
       if (_inputs.containsKey(mode) && _enabled(mode)) {
         _selectedMode = mode;
@@ -317,6 +317,9 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
         if (value != null && value > Decimal.zero) _inputs[entry.key]!.text = _groupAmount(value.toString());
       }
       _remark.text = previous?['remark']?.toString() ?? '';
+    }
+    if (previous?['change_mode'] is String) {
+      _changeMode = previous?['change_mode']?.toString();
     }
     if (!_split && _enabled(_selectedMode) && !_cash(_selectedMode)) {
       final value = _convert(widget.total, widget.currency, _currency(_selectedMode));
@@ -363,15 +366,23 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
         ? tenders.keys.first : _selectedMode;
     final mixed = tenders != null && tenders.isNotEmpty &&
         (tenders.length > 1 || _currency(tenders.keys.first) != widget.currency);
-    final dynamicPayment = tenders != null && tenders.isNotEmpty &&
-        tenders.keys.every((mode) => _profileModes.contains(mode)) &&
-        (mixed || tenders.keys.any((mode) => !_cash(mode)));
-    final cashModes = dynamicPayment
-        ? tenders.keys.where(_cash).toList() : <String>[];
+    final confirmedTenders = tenders ?? <String, double>{};
+    final profileTenders = confirmedTenders.isNotEmpty &&
+        confirmedTenders.keys.every((mode) => _profileModes.contains(mode));
+    final drawerEnabled = !widget.offline && profileTenders &&
+        change != null && change > Decimal.zero && confirmedTenders.keys.every((mode) =>
+          _cash(mode) && widget.modeDetails[mode]['drawer_change'] == true);
+    final cashModes = drawerEnabled
+        ? _profileModes.where((mode) => _cash(mode) &&
+            widget.modeDetails[mode]['drawer_change'] == true).toList()
+        : profileTenders ? confirmedTenders.keys.where(_cash).toList() : <String>[];
     final changeMode = cashModes.contains(_changeMode) ? _changeMode! :
         cashModes.firstWhere((mode) => _currency(mode) == widget.currency,
             orElse: () => cashModes.isEmpty ? '' : cashModes.first);
-    final hasNonCashTender = dynamicPayment && tenders.keys.any((mode) => !_cash(mode));
+    final dynamicPayment = profileTenders &&
+        (mixed || confirmedTenders.keys.any((mode) => !_cash(mode)) ||
+            (drawerEnabled && changeMode != effectiveMode));
+    final hasNonCashTender = dynamicPayment && confirmedTenders.keys.any((mode) => !_cash(mode));
     final changeUnit = dynamicPayment ? (changeMode.isEmpty ? widget.currency : _currency(changeMode)) :
         (mixed ? (_split ? (_changeCurrency ?? widget.currency) : activeCurrency) : widget.currency);
     Decimal? nativeChange = change;
@@ -379,16 +390,17 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
     if (dynamicPayment) {
       nativeChange = null;
       try {
-        final selected = ProfileSplitTender.selected(tenders, widget.modeDetails);
+        final selected = ProfileSplitTender.selected(confirmedTenders, widget.modeDetails,
+          changeMode: drawerEnabled ? changeMode : null);
         if (widget.exchange == null) throw const FormatException('Exchange rate unavailable.');
-        nativeChange = ProfileSplitTender.calculate(tenders, selected, widget.currency, payable,
-            widget.exchange!.usdToKhr, changeMode);
+        nativeChange = ProfileSplitTender.calculate(confirmedTenders, selected, widget.currency, payable,
+            widget.exchange!.usdToKhr, changeMode, allowDrawerChange: drawerEnabled);
       } on FormatException catch (error) { mixedError = error.message.toString(); }
     } else if (mixed) {
       nativeChange = null;
       try {
         if (!_mixedAvailable || widget.exchange == null) throw const FormatException('Mixed cash not configured.');
-        nativeChange = MixedCashTender.calculate(tenders, widget.currency, payable,
+        nativeChange = MixedCashTender.calculate(confirmedTenders, widget.currency, payable,
             widget.exchange!.usdToKhr, changeUnit);
       } on FormatException catch (error) { mixedError = error.message.toString(); }
     }
@@ -401,19 +413,21 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
         payable > Decimal.zero && nativeChange != null && mixedError == null &&
         (dynamicPayment || mixed || !short && (_cash(effectiveMode) || received == payable));
 
-    final changeTenders = tenders ?? <String, double>{};
-    final showSplitChange = _split && change != null && change > Decimal.zero;
+    final changeTenders = confirmedTenders;
+    final showSplitChange = (_split || drawerEnabled) && change != null && change > Decimal.zero;
     final splitChangeModes = showSplitChange
-        ? changeTenders.keys.where(_cash).toList() : <String>[];
+        ? (drawerEnabled ? cashModes : changeTenders.keys.where(_cash).toList()) : <String>[];
     Decimal? changeForMode(String mode) {
-      if (!dynamicPayment && !mixed) return nativeChange;
+      if (!dynamicPayment && !mixed && !drawerEnabled) return nativeChange;
       final exchange = widget.exchange;
       if (exchange == null) return null;
       try {
-        if (dynamicPayment) {
+        if (dynamicPayment || drawerEnabled) {
           return ProfileSplitTender.calculate(changeTenders,
-            ProfileSplitTender.selected(changeTenders, widget.modeDetails),
-            widget.currency, payable, exchange.usdToKhr, mode);
+            ProfileSplitTender.selected(changeTenders, widget.modeDetails,
+              changeMode: drawerEnabled ? mode : null),
+            widget.currency, payable, exchange.usdToKhr, mode,
+            allowDrawerChange: drawerEnabled);
         }
         return MixedCashTender.calculate(changeTenders, widget.currency, payable,
           exchange.usdToKhr, _currency(mode));
@@ -647,7 +661,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                   if (!hasNonCashTender) complete();
                 },
               ),
-              if (!_split && dynamicPayment && change != null && change > Decimal.zero && cashModes.isNotEmpty)
+              if (!showSplitChange && !_split && dynamicPayment && change != null && change > Decimal.zero && cashModes.isNotEmpty)
                 DropdownButtonFormField<String>(
                   key: ValueKey('change-mode-$changeMode'),
                   initialValue: changeMode,
@@ -700,10 +714,10 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                           for (final mode in splitChangeModes)
                             SizedBox(width: width, child: _changeChoice(
                               mode: mode,
-                              selected: dynamicPayment ? mode == changeMode : _currency(mode) == changeUnit,
+                              selected: dynamicPayment || drawerEnabled ? mode == changeMode : _currency(mode) == changeUnit,
                               amount: changeForMode(mode),
                               onSelected: () => setState(() {
-                                if (dynamicPayment) {
+                                if (dynamicPayment || drawerEnabled) {
                                   _changeMode = mode;
                                 } else {
                                   _changeCurrency = _currency(mode);

@@ -110,9 +110,17 @@ class ProfileSplitTender {
       const ['Cash', 'Bank', 'General'].contains(raw['type']) &&
       raw['account'] is String && (raw['account'] as String).isNotEmpty;
 
-  static Map<String, dynamic> selected(Map tenders, Map details) {
+  static Map<String, dynamic> selected(Map tenders, Map details, {String? changeMode}) {
     final result = <String, dynamic>{};
-    for (final mode in tenders.keys) {
+    final modes = {...tenders.keys};
+    if (changeMode != null && changeMode.isNotEmpty && !modes.contains(changeMode)) {
+      if (!tenders.keys.every((mode) => details[mode]?['drawer_change'] == true) ||
+          details[changeMode]?['drawer_change'] != true || details[changeMode]?['type'] != 'Cash') {
+        throw const FormatException('Change drawer configuration unavailable.');
+      }
+      modes.add(changeMode);
+    }
+    for (final mode in modes) {
       if (mode is! String || !valid(details[mode])) {
         throw const FormatException('Invalid configured payment method.');
       }
@@ -125,10 +133,17 @@ class ProfileSplitTender {
     return result;
   }
 
+  static bool usesClearing(Map tenders, Map modes, String currency,
+      String changeMode, Decimal change) =>
+      modes.values.any((mode) => mode['currency'] != currency) ||
+      change > nOrZero(tenders[changeMode]);
+
+  static Decimal nOrZero(Object? value) => MixedCashTender.n(value ?? 0);
+
   static bool manual(Map modes) => modes.values.any((m) => m['type'] != 'Cash');
 
   static Decimal calculate(Map tenders, Map modes, String currency, Decimal total,
-      Decimal rate, String changeMode) {
+      Decimal rate, String changeMode, {bool allowDrawerChange = false}) {
     if (tenders.isEmpty || currency != 'USD' && currency != 'KHR' ||
         rate <= Decimal.zero || total <= Decimal.zero ||
         tenders.keys.any((mode) => !modes.containsKey(mode))) {
@@ -154,26 +169,32 @@ class ProfileSplitTender {
     var change = Decimal.zero;
     if (excess > Decimal.zero) {
       final info = modes[changeMode];
-      if (!net.containsKey(changeMode) || info == null || info['type'] != 'Cash') {
+      if (info == null || info['type'] != 'Cash' || (!net.containsKey(changeMode) && !allowDrawerChange)) {
         throw const FormatException('Select a received cash method for change.');
       }
       final unit = info['currency'].toString();
       change = MixedCashTender.round(unit == 'USD' ? MixedCashTender.ratio(excess, rate) : excess, unit);
-      if (change > net[changeMode]!) {
-        throw const FormatException('Change cannot exceed cash received.');
+      final receivedInMode = net[changeMode] ?? Decimal.zero;
+      if (change > receivedInMode &&
+          (!allowDrawerChange || !tenders.keys.every((mode) => modes[mode]['type'] == 'Cash'))) {
+        throw const FormatException('Drawer change requires cash tenders and enabled drawer settlement.');
       }
-      net[changeMode] = net[changeMode]! - change;
+      if (change > receivedInMode &&
+          (unit == 'USD' ? change * rate : change) != excess) {
+        throw const FormatException('Change denomination cannot return the exact amount; choose another cash currency.');
+      }
+      net[changeMode] = receivedInMode - change;
     }
     var base = Decimal.zero;
     var actual = Decimal.zero;
-    final cross = modes.values.any((m) => m['currency'] != currency);
+    final cross = modes.values.any((m) => m['currency'] != currency) || net.values.any((value) => value < Decimal.zero);
     if (cross && modes.values.map((m) => m['account']).toSet().length != modes.length) {
       throw const FormatException('Cross-currency methods need distinct accounts.');
     }
     for (final entry in net.entries) {
       final unit = modes[entry.key]['currency'].toString();
       final converted = unit == 'USD' ? entry.value : MixedCashTender.ratio(entry.value, rate);
-      final rounded = MixedCashTender.round(converted, 'USD');
+      final rounded = converted < Decimal.zero ? -MixedCashTender.round(-converted, 'USD') : MixedCashTender.round(converted, 'USD');
       base += rounded;
       actual += unit == currency ? entry.value :
           currency == 'KHR' ? entry.value * rate : MixedCashTender.ratio(entry.value, rate);

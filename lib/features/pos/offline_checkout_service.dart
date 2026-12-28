@@ -26,6 +26,12 @@ class OfflineQuote {
       List<String>.from(data['modes'] as List).where((mode) => modeDetails[mode]?['enabled'] == true).toList();
   Map<String, dynamic> get modeDetails {
     final result = Map<String, dynamic>.from(data['mode_details'] as Map);
+    for (final key in result.keys.toList()) {
+      final raw = result[key];
+      if (raw is Map && raw['drawer_change'] == true) {
+        result[key] = Map<String, dynamic>.from(raw)..remove('drawer_change');
+      }
+    }
     if (!MixedCashTender.eligible(currency, rate, snapshot)) {
       for (final key in result.keys.toList()) {
         final raw = result[key];

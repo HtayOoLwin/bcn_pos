@@ -22,7 +22,9 @@ List<String?> methodChoices(WidgetTester tester, String mode) {
 
 Future<void> openPayment(WidgetTester tester, {
   Map<String, dynamic>? previous,
-  int total = 10250,
+  num total = 10250,
+  String currency = 'KHR',
+  bool drawerChange = false,
   required ValueChanged<Object?> onResult,
 }) async {
   await tester.binding.setSurfaceSize(const Size(1000, 900));
@@ -33,11 +35,13 @@ Future<void> openPayment(WidgetTester tester, {
       onPressed: () async {
         final result = await showDialog<Object?>(context: context, builder: (_) =>
           LivePaymentDialog(
-            customer: 'Walk In KHR', currency: 'KHR',
-            total: Decimal.fromInt(total),
+            customer: 'Walk In $currency', currency: currency,
+            total: Decimal.parse(total.toString()),
             modes: details.keys.toList(),
             exchange: LiveExchange(Decimal.fromInt(4100)),
-            modeDetails: details, previousTender: previous,
+            modeDetails: drawerChange ? {for (final entry in details.entries)
+              entry.key: {...(entry.value as Map<String, dynamic>), 'drawer_change': true}} : details,
+            previousTender: previous,
           ));
         onResult(result);
       },
@@ -204,5 +208,39 @@ void main() {
     expect(tester.getSize(complete), actionSize);
     expect(find.byKey(const ValueKey('payment-mode-Cash KHR')), findsOneWidget);
     expect(addPayment, findsOneWidget);
+  });
+
+  testWidgets('KHR sale receives USD and returns KHR from another drawer', (tester) async {
+    Object? result;
+    await openPayment(tester, total: 3100, drawerChange: true, onResult: (v) => result = v);
+    await tapVisible(tester, find.byKey(const ValueKey('payment-mode-Cash USD')));
+    await tester.enterText(find.byKey(const ValueKey('Cash USD')), '1');
+    await tester.pumpAndSettle();
+    final khrChange = find.byKey(const ValueKey('split-change-Cash KHR'));
+    final usdChange = find.byKey(const ValueKey('split-change-Cash USD'));
+    expect(find.descendant(of: khrChange, matching: find.text('៛1,000')), findsOneWidget);
+    expect(tester.widget<OutlinedButton>(usdChange).onPressed, isNull);
+    await tapVisible(tester, find.byKey(const ValueKey('payment-complete')));
+    final payload = result as Map<String, dynamic>;
+    expect(payload['tenders'], {'Cash USD': 1.0});
+    expect(payload['change_mode'], 'Cash KHR');
+    expect(payload['change_amount'], 1000.0);
+    expect(payload['change_currency'], 'KHR');
+  });
+
+  testWidgets('USD sale receives KHR and returns USD from another drawer', (tester) async {
+    Object? result;
+    await openPayment(tester, total: 0.75, currency: 'USD', drawerChange: true, onResult: (v) => result = v);
+    await tapVisible(tester, find.byKey(const ValueKey('payment-mode-Cash KHR')));
+    await tester.enterText(find.byKey(const ValueKey('Cash KHR')), '4100');
+    await tester.pumpAndSettle();
+    final usdChange = find.byKey(const ValueKey('split-change-Cash USD'));
+    expect(find.descendant(of: usdChange, matching: find.text(r'$0.25')), findsOneWidget);
+    await tapVisible(tester, find.byKey(const ValueKey('payment-complete')));
+    final payload = result as Map<String, dynamic>;
+    expect(payload['tenders'], {'Cash KHR': 4100.0});
+    expect(payload['change_mode'], 'Cash USD');
+    expect(payload['change_amount'], 0.25);
+    expect(payload['change_currency'], 'USD');
   });
 }

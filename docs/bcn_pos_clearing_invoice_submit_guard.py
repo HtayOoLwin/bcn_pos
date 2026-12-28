@@ -1,3 +1,4 @@
+# BCN drawer change v1
 # BCN profile KHR projection v1
 def profile_khr_invoice_supported(invoice, rate):
     if invoice.currency != "KHR" or invoice.is_return or invoice.taxes or not invoice.items:
@@ -117,10 +118,14 @@ if details.get("profile_split_version") == 2:
     received = details.get("split_received") or {}
     net = details.get("split_net") or {}
     cross = details.get("strategy") == "bcn_mixed_currency_v1"
+    drawer_change = details.get("drawer_change_version") == 1
     if (doc.is_return or details.get("strategy") not in ("bcn_mixed_currency_v1", "bcn_profile_direct_v2")
             or details.get("request_id") != doc.get("custom_bcn_payment_request_id")
             or details.get("invoice_currency") != doc.currency or not modes
-            or set(modes.keys()) != set(net.keys()) or set(net.keys()) != set(received.keys())):
+            or set(modes.keys()) != set(net.keys()) or not received
+            or not set(received.keys()).issubset(set(net.keys()))
+            or (not drawer_change and set(net.keys()) != set(received.keys()))
+            or (drawer_change and (not cross or set(net.keys()) - set(received.keys()) - set([details.get("change_mode")])))):
         frappe.throw("Invalid profile split invoice")
     opening = frappe.get_doc("POS Opening Entry", details.get("opening_entry"))
     if opening.status != "Open" or opening.user != doc.owner or opening.pos_profile != doc.pos_profile or opening.company != doc.company:
@@ -134,6 +139,8 @@ if details.get("profile_split_version") == 2:
         frappe.throw("Invalid profile split totals")
     if change and (change_mode not in modes or modes[change_mode]["type"] != "Cash" or modes[change_mode]["currency"] != details.get("change_currency")):
         frappe.throw("Invalid profile split change")
+    if drawer_change and (not change or not cross or any(modes[m]["type"] != "Cash" for m in received)):
+        frappe.throw("Drawer change requires cash receipts")
     expected = {}
     computed_base = 0
     computed_native = 0
@@ -151,8 +158,10 @@ if details.get("profile_split_version") == 2:
                 or not mop.enabled or mop.type != info["type"]
                 or [r.default_account for r in mop.accounts if r.company == doc.company] != [info["account"]]
                 or (info["type"] != "Cash" and details.get("manual_confirmed") != 1)
-                or not 0 <= value <= frappe.utils.flt(received[mode])
-                or value != frappe.utils.flt(frappe.utils.flt(received[mode]) - (change if mode == change_mode else 0), digits)):
+                or (mode in received and (frappe.utils.flt(received[mode]) <= 0 or frappe.utils.flt(received[mode]) != frappe.utils.flt(received[mode], digits)))
+                or value > frappe.utils.flt(received.get(mode))
+                or (value < 0 and (not drawer_change or mode != change_mode or info["type"] != "Cash"))
+                or value != frappe.utils.flt(frappe.utils.flt(received.get(mode)) - (change if mode == change_mode else 0), digits)):
             frappe.throw("Invalid profile split tender: " + mode)
         computed_base = computed_base + frappe.utils.flt(value if unit == "USD" else value / rate, 2)
         computed_native = computed_native + (value if unit == doc.currency else (value * rate if doc.currency == "KHR" else value / rate))
@@ -160,6 +169,51 @@ if details.get("profile_split_version") == 2:
             expected[mode] = {"account": info["account"], "currency": unit, "amount": value, "type": info["type"]}
     if frappe.utils.flt(computed_base, 2) != base or frappe.utils.flt(computed_native, 0 if doc.currency == "KHR" else 2) != total:
         frappe.throw("Profile split tender totals differ")
+    if drawer_change:
+        received_khr = sum([frappe.utils.flt(received[m]) * (rate if modes[m]["currency"] == "USD" else 1) for m in received])
+        returned_khr = change * (rate if modes[change_mode]["currency"] == "USD" else 1)
+        due_khr = total * rate if doc.currency == "USD" else total
+        if abs(received_khr - returned_khr - due_khr) > 0.000001:
+            frappe.throw("Drawer change must return the exact native equivalent")
+        if opening.get("custom_bcn_cash_snapshot") or net.get(change_mode, 0) >= 0:
+            frappe.throw("Invalid drawer change metadata")
+        info = modes[change_mode]
+        unit = info["currency"]
+        opening_rows = [r for r in opening.balance_details if r.mode_of_payment == change_mode]
+        if len(opening_rows) != 1:
+            frappe.throw("Change drawer missing from opening entry")
+        available = frappe.utils.flt(opening_rows[0].opening_amount)
+        if unit == "KHR":
+            if change_mode == "Cash KHR":
+                native = json.loads(opening.get("custom_bcn_native_cash_snapshot") or "{}")
+                if available and (native.get("account") != info["account"] or native.get("version") != 1):
+                    frappe.throw("Native opening balance required for KHR change")
+                available = frappe.utils.flt(native.get("native_opening"))
+            elif available:
+                frappe.throw("Additional KHR drawers must open at zero")
+        for prior in frappe.get_list("POS Invoice", filters={"owner": doc.owner, "pos_profile": doc.pos_profile,
+                "docstatus": 1, "consolidated_invoice": ["is", "not set"]}, fields=["name"], limit_page_length=0):
+            source = frappe.get_doc("POS Invoice", prior.name)
+            detail = json.loads(source.get("custom_bcn_tender_details") or "{}")
+            if detail.get("opening_entry") != opening.name:
+                continue
+            if detail.get("strategy") == "bcn_mixed_currency_v1":
+                if detail.get("profile_split_version") == 2:
+                    old_info = detail.get("split_modes", {}).get(change_mode)
+                    if old_info:
+                        if old_info["account"] != info["account"] or old_info["currency"] != unit:
+                            frappe.throw("Change drawer mapping changed during shift")
+                        available = available + frappe.utils.flt(detail["split_net"].get(change_mode))
+                elif change_mode == "Cash " + unit and detail.get("accounts", {}).get(change_mode) == info["account"]:
+                    available = available + frappe.utils.flt(detail["net"].get(unit))
+            else:
+                for payment in source.payments:
+                    if payment.mode_of_payment == change_mode and payment.amount:
+                        if payment.account != info["account"] or source.currency != unit or source.change_amount:
+                            frappe.throw("Cannot verify previous drawer movement")
+                        available = available + frappe.utils.flt(payment.amount)
+        if frappe.utils.flt(available + net[change_mode], 0 if unit == "KHR" else 2) < 0:
+            frappe.throw("Insufficient cash in change drawer. Use another method or replenish the drawer.")
     if cross:
         if len(doc.payments) != 1 or doc.payments[0].mode_of_payment != clearing_mode or doc.payments[0].account != clearing_account or doc.payments[0].amount != total:
             frappe.throw("Invalid profile split clearing payment")
@@ -182,8 +236,15 @@ if details.get("profile_split_version") == 2:
                     frappe.throw("Invalid clearing credit")
             else:
                 info = by_account.get(row.account)
-                if not info or row.account_currency != info["currency"] or row.credit or row.credit_in_account_currency or row.debit_in_account_currency != info["amount"] or frappe.utils.flt(row.debit, 2) != frappe.utils.flt(info["amount"] if info["currency"] == "USD" else info["amount"] / rate, 2):
-                    frappe.throw("Invalid split journal debit")
+                if not info or row.account_currency != info["currency"]:
+                    frappe.throw("Invalid split journal account")
+                signed = info["amount"]
+                signed_base = frappe.utils.flt(signed if info["currency"] == "USD" else signed / rate, 2)
+                if (frappe.utils.flt(row.debit_in_account_currency) != max(signed, 0)
+                        or frappe.utils.flt(row.credit_in_account_currency) != max(-signed, 0)
+                        or frappe.utils.flt(row.debit, 2) != max(signed_base, 0)
+                        or frappe.utils.flt(row.credit, 2) != max(-signed_base, 0)):
+                    frappe.throw("Invalid split journal cash movement")
         if set(seen) != set(list(by_account.keys()) + [clearing_account]):
             frappe.throw("Split journal rows missing")
     else:

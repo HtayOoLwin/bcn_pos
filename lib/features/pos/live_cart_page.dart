@@ -2200,9 +2200,12 @@ class _LiveCartPageState extends State<LiveCartPage> {
           final details = Map<String, dynamic>.from(modeDetails);
           final mixed = nativeTenders.length > 1 || details[nativeTenders.keys.first]?['currency'] != currency;
           final dynamicPayment = tender['profile_split_version'] == 2;
-          final selectedModes = dynamicPayment ? ProfileSplitTender.selected(nativeTenders, details) : null;
+          final changeMode = tender['change_mode']?.toString() ?? '';
+          final change = MixedCashTender.n(tender['change_amount']);
+          final selectedModes = dynamicPayment ? ProfileSplitTender.selected(nativeTenders, details,
+            changeMode: change > Decimal.zero && !nativeTenders.containsKey(changeMode) ? changeMode : null) : null;
           final mixedAccounts = mixed && !dynamicPayment ? MixedCashTender.accounts(details) : null;
-          final cross = nativeTenders.keys.any((mode) => details[mode]?['currency'] != currency);
+          final cross = selectedModes != null && ProfileSplitTender.usesClearing(nativeTenders, selectedModes, currency, changeMode, change);
           if (mixed && !dynamicPayment && mixedAccounts == null) throw const FormatException('Mixed cash configuration unavailable.');
           final payload = <String, dynamic>{
             ...basePayload,

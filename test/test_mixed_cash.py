@@ -217,6 +217,52 @@ class ProfileSplitSettlementTest(unittest.TestCase):
                 with self.assertRaises(Rejected):
                     settle({"USD till": 25, "ABA": 80}, self.modes(), "USD", 100, 4100, change_mode, 5, 100)
 
+    def test_drawer_change_bidirectional(self):
+        modes = {"Cash USD": {"currency": "USD", "type": "Cash", "account": "USD"},
+                 "Cash KHR": {"currency": "KHR", "type": "Cash", "account": "KHR"}}
+        for script in SCRIPTS:
+            settle = function(script, "profile_split_values")
+            # KHR invoice, USD received, KHR returned.
+            result = settle({"Cash USD": 1}, modes, "KHR", 3100, 4100, "Cash KHR", 1000, 0.76, True)
+            self.assertEqual(result["received"], {"Cash USD": 1})
+            self.assertEqual(result["net"], {"Cash USD": 1, "Cash KHR": -1000})
+            self.assertTrue(result["cross"])
+            # USD invoice, KHR received, USD returned.
+            result = settle({"Cash KHR": 4100}, modes, "USD", 0.75, 4100, "Cash USD", 0.25, 0.75, True)
+            self.assertEqual(result["net"], {"Cash KHR": 4100, "Cash USD": -0.25})
+            # USD invoice and USD received, KHR returned.
+            result = settle({"Cash USD": 1}, modes, "USD", 0.75, 4100, "Cash KHR", 1025, 0.75, True)
+            self.assertTrue(result["cross"])
+            self.assertEqual(result["net"]["Cash KHR"], -1025)
+            with self.assertRaises(Rejected):
+                settle({"Cash USD": 1}, modes, "KHR", 3100, 4100, "Cash KHR", 1000, 0.76)
+            with self.assertRaises(Rejected):
+                settle({"Cash USD": 1}, modes, "KHR", 3100, 4100, "Cash USD", 0.24, 0.76, True)
+            with self.assertRaises(Rejected):
+                settle({"Cash KHR": 4000}, modes, "USD", 0.75, 4100, "Cash USD", 0.23, 0.75, True)
+            with self.assertRaises(Rejected):
+                settle({"Cash USD": 1}, modes, "KHR", 3100, 4100, "Cash KHR", 999, 0.76, True)
+
+    def test_drawer_change_journal_debit_credit(self):
+        for script in SCRIPTS:
+            post = function(script, "profile_split_journal")
+            rows = []
+            journal = Row(name="JV-1", docstatus=1, check_permission=lambda _: None,
+                          append=lambda table, row: rows.append(row), insert=lambda: None, submit=lambda: None)
+            post.__globals__["frappe"].get_doc = lambda _: journal
+            invoice = Row(company="SDS", posting_date="2026-12-28", name="INV",
+                          cost_center="Main", project=None)
+            detail = {"split_modes": {"Cash USD": {"account": "USD", "currency": "USD"},
+                                     "Cash KHR": {"account": "KHR", "currency": "KHR"}},
+                      "split_net": {"Cash USD": 1, "Cash KHR": -1000},
+                      "usd_to_khr": 4100, "base_payable": 0.76, "account": "Clearing", "request_id": "req"}
+            self.assertEqual(post(invoice, detail), "JV-1")
+            by_account = {row["account"]: row for row in rows}
+            self.assertEqual(by_account["USD"]["debit_in_account_currency"], 1)
+            self.assertEqual(by_account["KHR"]["credit_in_account_currency"], 1000)
+            self.assertEqual(by_account["KHR"]["debit_in_account_currency"], 0)
+            self.assertEqual(by_account["Clearing"]["credit_in_account_currency"], 0.76)
+
     def test_rejects_unknown_or_unbalanced_mode(self):
         for script in SCRIPTS:
             settle = function(script, "profile_split_values")
@@ -296,6 +342,40 @@ class ProfileSplitClosingGuardTest(unittest.TestCase):
                       custom_bcn_cash_snapshot=json.dumps(snapshot))
         exec((ROOT / "docs" / "bcn_pos_clearing_closing_guard.py").read_text(),
              {"frappe": frappe, "doc": closing, "json": json})
+
+    def test_signed_drawer_change_closing(self):
+        opening = Row(name="OPEN", balance_details=[Row(mode_of_payment="Cash USD", opening_amount=0),
+            Row(mode_of_payment="Cash KHR", opening_amount=0.49)],
+            custom_bcn_native_cash_snapshot=json.dumps({"native_opening": 2000}))
+        detail = {"strategy": "bcn_mixed_currency_v1", "profile_split_version": 2,
+                  "drawer_change_version": 1, "change_mode": "Cash KHR",
+                  "opening_entry": "OPEN", "journal_entry": "JV",
+                  "split_modes": {"Cash USD": {"currency": "USD", "account": "USD", "type": "Cash"},
+                                  "Cash KHR": {"currency": "KHR", "account": "KHR", "type": "Cash"}},
+                  "split_net": {"Cash USD": 1, "Cash KHR": -1000}}
+        source = Row(name="INV", currency="KHR", payments=[Row(mode_of_payment="BCN POS Clearing", amount=3100, base_amount=0.76)],
+                     custom_bcn_tender_details=json.dumps(detail))
+        docs = {"OPEN": opening, "INV": source}
+        frappe = Row(get_doc=lambda dt, name: docs[name],
+                     db=Row(exists=lambda dt, filters: filters["name"] == "JV"),
+                     utils=Row(flt=flt), throw=reject)
+        snapshot = {"version": 2, "opening_entry": "OPEN", "mixed_cash": {
+            "invoice_refs": ["INV"], "profile_cross_refs": ["INV"], "clearing_base": 0.76,
+            "profile_journal": {"Cash USD": {"currency": "USD", "account": "USD", "net": 1},
+                                "Cash KHR": {"currency": "KHR", "account": "KHR", "net": -1000}}},
+            "rows": [{"mode_of_payment": "Cash USD", "currency": "USD", "opening_amount": 0, "expected_amount": 1},
+                     {"mode_of_payment": "Cash KHR", "currency": "KHR", "opening_amount": 2000, "expected_amount": 1000}],
+            "counted_native": {"Cash USD": 1, "Cash KHR": 1000}}
+        closing = Row(pos_opening_entry="OPEN", pos_invoices=[Row(pos_invoice="INV")],
+                      payment_reconciliation=[Row(mode_of_payment="BCN POS Clearing", opening_amount=0,
+                          expected_amount=0.76, closing_amount=0.76, difference=0)],
+                      custom_bcn_cash_snapshot=json.dumps(snapshot))
+        script = (ROOT / "docs" / "bcn_pos_clearing_closing_guard.py").read_text()
+        exec(script, {"frappe": frappe, "doc": closing, "json": json})
+        snapshot["counted_native"]["Cash KHR"] = 2000
+        closing.custom_bcn_cash_snapshot = json.dumps(snapshot)
+        with self.assertRaises(Rejected):
+            exec(script, {"frappe": frappe, "doc": closing, "json": json})
 
     def test_profile_modes_close_without_named_cash_modes(self):
         self.run_guard()
