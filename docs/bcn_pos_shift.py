@@ -1,3 +1,4 @@
+# BCN native KHR cash projection fallback v1
 # BCN base-neutral rounded change v1
 # Rounded change is base-neutral; reconcile actual signed split_net, never theoretical change.
 # BCN drawer change v1
@@ -493,7 +494,13 @@ elif action in ("summary", "close", "status"):
                 active_keys = sorted([key for key in group["payments"] if group["payments"][key]["native"] or group["payments"][key]["base"]])
                 if group["currency"] == "KHR" and group["profile_split"]:
                     merged_total = frappe.utils.flt(sum([frappe.utils.flt(group["payments"][key]["native"] * group["rate"], 2) for key in active_keys]), 2)
-                    if (merged_total != frappe.utils.flt(group["base_item_total"], 2)
+                    # A profile-v2 marker on a prior sale does not make a
+                    # fully native single-cash group a mixed settlement.
+                    # Route this narrow case through the existing cash-only
+                    # rounding verification immediately below.
+                    native_cash_group = (group["safe_cash_only"] and len(active_keys) == 1
+                        and active_keys[0].startswith("Cash KHR|"))
+                    if ((merged_total != frappe.utils.flt(group["base_item_total"], 2) and not native_cash_group)
                             or merged_total != frappe.utils.flt(group["native_payable"] * group["rate"], 2)
                             or len(group["dimensions"]) != 1 or len(group["receivable_accounts"]) != 1):
                         frappe.throw("KHR profile split consolidation does not balance for " + customer)

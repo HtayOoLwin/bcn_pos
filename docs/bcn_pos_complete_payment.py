@@ -327,7 +327,45 @@ def profile_khr_invoice_supported(invoice, rate):
         and base == frappe.utils.flt(total * conversion, 2) and base == frappe.utils.flt(total / rate, 2))
 
 
-def profile_khr_projection(invoice, prior_invoices, candidate, rate, invoice_supported):
+# BCN native KHR cash projection fallback v1
+def profile_khr_cash_rounding_ready(invoice, candidate):
+    # Only the already supported single native cash rounding lane, never
+    # a clearing or bank receipt. Require the matching close and submit code.
+    if (len(candidate) != 1 or candidate[0]["mode"] != "Cash KHR"
+            or candidate[0].get("type") != "Cash" or not candidate[0]["account"]):
+        return False
+    for method in ("bcn_pos_complete_payment", "bcn_pos_sync_offline_sales", "bcn_pos_shift"):
+        source = frappe.db.get_value("Server Script", {"api_method": method, "disabled": 0}, "script")
+        if not source or "BCN native KHR cash projection fallback v1" not in source:
+            return False
+    guard = frappe.db.get_value("Server Script", "BCN POS Clearing Invoice Submit Guard", ["disabled", "script"], as_dict=True)
+    if not guard or guard.disabled or "BCN native KHR cash projection fallback v1" not in (guard.script or ""):
+        return False
+    hook = frappe.db.get_value("Server Script", "BCN KHR Consolidated Rounding", ["script_type", "reference_doctype", "doctype_event", "disabled", "script"], as_dict=True)
+    if (not hook or hook.disabled or hook.script_type != "DocType Event"
+            or hook.reference_doctype != "Sales Invoice" or hook.doctype_event != "Before Submit"
+            or "BCN KHR consolidated rounding v1" not in (hook.script or "")):
+        return False
+    profile = frappe.get_doc("POS Profile", invoice.pos_profile)
+    if profile.company != invoice.company or profile.get("disable_rounded_total"):
+        return False
+    config = frappe.db.get_value("Company", invoice.company, ["default_currency", "round_off_account", "round_off_cost_center"], as_dict=True)
+    if not config or config.default_currency != "USD" or not config.round_off_account or not config.round_off_cost_center:
+        return False
+    cash = frappe.db.get_value("Account", candidate[0]["account"], ["company", "account_currency", "root_type", "account_type", "is_group", "disabled"], as_dict=True)
+    round_account = frappe.db.get_value("Account", config.round_off_account, ["company", "account_currency", "root_type", "is_group", "disabled"], as_dict=True)
+    center = frappe.db.get_value("Cost Center", config.round_off_cost_center, ["company", "is_group"], as_dict=True)
+    payment_mode = frappe.get_doc("Mode of Payment", "Cash KHR")
+    mapped = [entry.default_account for entry in payment_mode.accounts if entry.company == invoice.company]
+    return bool(cash and cash.company == invoice.company and cash.account_currency == "KHR"
+        and cash.root_type == "Asset" and cash.account_type == "Cash" and not cash.is_group and not cash.disabled
+        and payment_mode.enabled and payment_mode.type == "Cash" and mapped == [candidate[0]["account"]]
+        and round_account and round_account.company == invoice.company and round_account.account_currency == "USD"
+        and round_account.root_type in ("Income", "Expense") and not round_account.is_group and not round_account.disabled
+        and center and center.company == invoice.company and not center.is_group)
+
+
+def profile_khr_projection(invoice, prior_invoices, candidate, rate, invoice_supported, allow_native_cash_rounding=False):
     # ERPNext merges payment rows by mode/account. Do not accept a tender
     # that would make the resulting company-currency ledger inconsistent.
     conversion = frappe.utils.flt(invoice.conversion_rate)
@@ -339,6 +377,7 @@ def profile_khr_projection(invoice, prior_invoices, candidate, rate, invoice_sup
             dimensions.append(dimension.fieldname)
     total_native = 0
     total_base = 0
+    native_cash_only = bool(allow_native_cash_rounding and invoice.get("debit_to"))
     for source in list(prior_invoices) + [invoice]:
         if (not invoice_supported(source, rate)
                 or frappe.utils.flt(source.conversion_rate) != conversion
@@ -347,7 +386,11 @@ def profile_khr_projection(invoice, prior_invoices, candidate, rate, invoice_sup
                 or (source.get("debit_to") and invoice.get("debit_to") and source.get("debit_to") != invoice.get("debit_to"))):
             return False
         rows = candidate if source is invoice else [{"mode": p.mode_of_payment, "account": p.account,
-            "native": frappe.utils.flt(p.amount), "base": frappe.utils.flt(p.base_amount, 2)} for p in source.payments if p.amount or p.base_amount]
+            "type": p.get("type"), "native": frappe.utils.flt(p.amount), "base": frappe.utils.flt(p.base_amount, 2)} for p in source.payments if p.amount or p.base_amount]
+        if (len(rows) != 1 or rows[0]["mode"] != "Cash KHR" or rows[0].get("type") != "Cash"
+                or not source.get("debit_to") or source.get("debit_to") != invoice.get("debit_to")
+                or (source is not invoice and frappe.utils.flt(source.get("outstanding_amount")))):
+            native_cash_only = False
         native = 0
         base = 0
         for row in rows:
@@ -371,8 +414,13 @@ def profile_khr_projection(invoice, prior_invoices, candidate, rate, invoice_sup
     for key in grouped:
         row = grouped[key]
         if frappe.utils.flt(row["native"] * conversion, 2) != frappe.utils.flt(row["base"], 2):
-            return False
-    return frappe.utils.flt(total_native * conversion, 2) == frappe.utils.flt(total_base, 2)
+            # Existing independently validated closing hook supports at most
+            # one USD cent of cash rounding and two cents of item rounding.
+            if not (native_cash_only and len(grouped) == 1
+                    and abs(frappe.utils.flt(frappe.utils.flt(row["native"] * conversion, 2) - frappe.utils.flt(row["base"], 2), 2)) <= 0.01):
+                return False
+    difference = frappe.utils.flt(frappe.utils.flt(total_native * conversion, 2) - frappe.utils.flt(total_base, 2), 2)
+    return not difference or bool(native_cash_only and len(grouped) == 1 and abs(difference) <= 0.01)
 
 
 def profile_khr_projection_deployed():
@@ -858,9 +906,10 @@ else:
         else:
             expected_rows[mode] = {"account": account_name, "type": payment_type, "amount": total}
         if needs_projection:
-            candidate = [{"mode": m, "account": expected_rows[m]["account"], "native": expected_rows[m]["amount"],
+            candidate = [{"mode": m, "account": expected_rows[m]["account"], "type": expected_rows[m]["type"], "native": expected_rows[m]["amount"],
                 "base": frappe.utils.flt(expected_rows[m]["amount"] * conversion, 2)} for m in expected_rows]
-            if not profile_khr_projection(invoice, prior_khr, candidate, rate, profile_khr_invoice_supported):
+            if not profile_khr_projection(invoice, prior_khr, candidate, rate, profile_khr_invoice_supported,
+                    profile_khr_cash_rounding_ready(invoice, candidate)):
                 frappe.throw("This KHR split would cause a shift consolidation rounding difference. Change tender amounts or close the shift first.")
         elif currency == "KHR" and dynamic and not mixed:
             for m in expected_rows:

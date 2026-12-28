@@ -321,6 +321,32 @@ class ProfileSplitSettlementTest(unittest.TestCase):
             result = settle({"USD till": 0.5, "KHQR": 2650}, self.modes(), "KHR", 4700, 4100, "", 0, 1.15)
             self.assertTrue(result["cross"])
 
+    def test_native_khr_cash_projection_fallback(self):
+        # Two 3,100 KHR sales are each USD 0.76, but consolidated cash is USD 1.51.
+        for script in (*SCRIPTS, "bcn_pos_clearing_invoice_submit_guard.py"):
+            supported = function(script, "profile_khr_invoice_supported")
+            project = function(script, "profile_khr_projection")
+            project.__globals__["frappe"].get_all = lambda *args, **kwargs: []
+            def invoice(account="Cash", mode="Cash KHR", kind="Cash"):
+                return Row(currency="KHR", company="SDS", debit_to="Receivable", is_return=0,
+                    taxes=[], items=[Row(net_amount=3100, base_net_amount=0.76)],
+                    conversion_rate=0.000243902, grand_total=3100, net_total=3100,
+                    rounded_total=3100, base_grand_total=0.76, base_net_total=0.76,
+                    base_rounded_total=0.76, payments=[Row(mode_of_payment=mode,
+                        account=account, type=kind, amount=3100, base_amount=0.76)])
+            current = invoice()
+            candidate = [{"mode": "Cash KHR", "account": "Cash", "type": "Cash",
+                "native": 3100, "base": 0.76}]
+            self.assertFalse(project(current, [invoice()], candidate, 4100, supported))
+            self.assertTrue(project(current, [invoice()], candidate, 4100, supported, True))
+            self.assertFalse(project(current, [invoice("Bank", "KHQR", "Bank")],
+                candidate, 4100, supported, True))
+            self.assertFalse(project(current, [invoice("Other Cash")], candidate, 4100, supported, True))
+            # Five sales create a two-cent difference, outside the existing
+            # closing hook's verified one-cent cash bound.
+            self.assertFalse(project(current, [invoice() for _ in range(4)], candidate,
+                4100, supported, True))
+
     def test_khr_consolidation_projection(self):
         for script in (*SCRIPTS, "bcn_pos_clearing_invoice_submit_guard.py"):
             supported = function(script, "profile_khr_invoice_supported")
