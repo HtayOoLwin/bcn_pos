@@ -13,6 +13,13 @@ const details = <String, dynamic>{
 Finder amount(String mode) => find.byKey(ValueKey('split-amount-$mode'));
 final addPayment = find.byKey(const ValueKey('split-add-payment'));
 
+List<String?> methodChoices(WidgetTester tester, String mode) {
+  final finder = find.byKey(ValueKey('split-method-$mode'));
+  final menu = tester.widget<PopupMenuButton<String>>(finder);
+  return menu.itemBuilder(tester.element(finder))
+      .whereType<PopupMenuItem<String>>().map((item) => item.value).toList();
+}
+
 Future<void> openPayment(WidgetTester tester, {
   Map<String, dynamic>? previous,
   int total = 10250,
@@ -73,6 +80,7 @@ void main() {
 
     await tapVisible(tester, addPayment);
     expect(amount('Cash USD'), findsOneWidget);
+    expect(methodChoices(tester, 'Cash KHR'), isNot(contains('Cash USD')));
     await tester.ensureVisible(amount('Cash USD'));
     await tester.enterText(amount('Cash USD'), '1234.50');
     await tester.pump();
@@ -85,6 +93,8 @@ void main() {
 
     await tapVisible(tester, find.byKey(const ValueKey('split-remove-Cash USD')));
     expect(amount('Cash USD'), findsNothing);
+    expect(methodChoices(tester, 'Cash KHR'), contains('Cash USD'));
+    expect(methodChoices(tester, 'KHQR'), contains('Cash USD'));
     await tapVisible(tester, addPayment);
     expect(tester.widget<TextField>(amount('Cash USD')).controller!.text, isEmpty);
 
@@ -92,6 +102,19 @@ void main() {
     await tapVisible(tester, find.byKey(const ValueKey('payment-mode-Cash KHR')));
     expect(find.text('Received (KHR)'), findsOneWidget);
     expect(addPayment, findsNothing);
+  });
+
+  testWidgets('split method popup replaces selection without stale tender amounts', (tester) async {
+    await openPayment(tester, onResult: (_) {});
+    await tapVisible(tester, find.text('Split Payment'));
+    await tester.enterText(amount('Cash KHR'), '4100');
+    await tester.pumpAndSettle();
+    await tapVisible(tester, find.byKey(const ValueKey('split-method-Cash KHR')));
+    await tapVisible(tester, find.text('KHQR (KHR)'));
+    expect(amount('Cash KHR'), findsNothing);
+    expect(amount('KHQR'), findsOneWidget);
+    expect(tester.widget<TextField>(amount('KHQR')).controller!.text, isEmpty);
+    expect(methodChoices(tester, 'KHQR'), contains('Cash KHR'));
   });
 
   testWidgets('retry restores selected split rows and confirmed QR submits original payload', (tester) async {

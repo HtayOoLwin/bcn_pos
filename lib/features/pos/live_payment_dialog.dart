@@ -556,32 +556,40 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                     key: ValueKey('split-row-$mode'),
                     padding: const EdgeInsets.only(bottom: 8),
                     child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Expanded(flex: 5, child: DropdownButtonFormField<String>(
+                      // A FormField/IndexedStack can ask for stale baselines
+                      // when another payment row changes its available choices.
+                      // Use a controlled popup instead; the selected label has
+                      // no hidden layout children or InputDecorator baseline.
+                      Expanded(flex: 5, child: PopupMenuButton<String>(
                         key: ValueKey('split-method-$mode'),
+                        tooltip: 'Select payment method',
                         initialValue: mode,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 10)),
-                        selectedItemBuilder: (context) => [
+                        position: PopupMenuPosition.under,
+                        onSelected: (value) => _replaceSplitPayment(mode, value),
+                        itemBuilder: (context) => [
                           for (final option in _splitEligibleModes)
                             if (option == mode || !_splitModes.contains(option))
-                              Row(children: [
-                                Icon(_paymentIcon(option), size: 16, color: muted),
-                                const SizedBox(width: 6),
-                                Expanded(child: Text(option, maxLines: 1, overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600))),
-                              ]),
+                              PopupMenuItem<String>(
+                                value: option,
+                                child: Text('$option (${_currency(option)})',
+                                  style: const TextStyle(fontSize: 13)),
+                              ),
                         ],
-                        items: [
-                          for (final option in _splitEligibleModes)
-                            if (option == mode || !_splitModes.contains(option))
-                              DropdownMenuItem(value: option,
-                                child: Text('$option (${_currency(option)})', overflow: TextOverflow.ellipsis,
-                                  maxLines: 1, style: const TextStyle(fontSize: 13))),
-                        ],
-                        onChanged: (value) {
-                          if (value != null) _replaceSplitPayment(mode, value);
-                        },
+                        child: Container(
+                          height: 40,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          decoration: BoxDecoration(
+                            border: Border.all(color: Theme.of(context).colorScheme.outline),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Row(children: [
+                            Icon(_paymentIcon(mode), size: 16, color: muted),
+                            const SizedBox(width: 6),
+                            Expanded(child: Text(mode, maxLines: 1, overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600))),
+                            const Icon(Icons.arrow_drop_down, color: muted, size: 22),
+                          ]),
+                        ),
                       )),
                       const SizedBox(width: 8),
                       Expanded(flex: 4, child: TextField(
