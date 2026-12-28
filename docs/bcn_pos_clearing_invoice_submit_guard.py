@@ -29,7 +29,7 @@ def profile_khr_invoice_supported(invoice, rate):
         and base == frappe.utils.flt(total * conversion, 2) and base == frappe.utils.flt(total / rate, 2))
 
 
-def profile_khr_projection(invoice, prior_invoices, candidate, rate):
+def profile_khr_projection(invoice, prior_invoices, candidate, rate, invoice_supported):
     # ERPNext merges payment rows by mode/account. Do not accept a tender
     # that would make the resulting company-currency ledger inconsistent.
     conversion = frappe.utils.flt(invoice.conversion_rate)
@@ -42,7 +42,7 @@ def profile_khr_projection(invoice, prior_invoices, candidate, rate):
     total_native = 0
     total_base = 0
     for source in list(prior_invoices) + [invoice]:
-        if (not profile_khr_invoice_supported(source, rate)
+        if (not invoice_supported(source, rate)
                 or frappe.utils.flt(source.conversion_rate) != conversion
                 or source.get("company") != invoice.get("company")
                 or any(source.get(field) != invoice.get(field) for field in dimensions)
@@ -139,8 +139,12 @@ if details.get("profile_split_version") == 2:
         frappe.throw("Invalid profile split totals")
     if change and (change_mode not in modes or modes[change_mode]["type"] != "Cash" or modes[change_mode]["currency"] != details.get("change_currency")):
         frappe.throw("Invalid profile split change")
-    if drawer_change and (not change or not cross or any(modes[m]["type"] != "Cash" for m in received)):
-        frappe.throw("Drawer change requires cash receipts")
+    if drawer_change:
+        if not change or not cross:
+            frappe.throw("Drawer change requires cash receipts")
+        for received_mode in received:
+            if modes[received_mode]["type"] != "Cash":
+                frappe.throw("Drawer change requires cash receipts")
     expected = {}
     computed_base = 0
     computed_native = 0
@@ -151,12 +155,16 @@ if details.get("profile_split_version") == 2:
         value = frappe.utils.flt(net[mode], digits)
         account = frappe.db.get_value("Account", info["account"], ["company", "account_currency", "account_type", "root_type", "is_group", "disabled"], as_dict=True)
         mop = frappe.get_doc("Mode of Payment", mode)
+        company_accounts = []
+        for mapping in mop.accounts:
+            if mapping.company == doc.company:
+                company_accounts.append(mapping.default_account)
         if (mode not in profile_modes or mode == clearing_mode or unit not in ("USD","KHR")
                 or info["type"] not in ("Cash","Bank","General") or not account or account.company != doc.company
                 or account.account_currency != unit or account.root_type != "Asset" or account.is_group or account.disabled
                 or account.account_type != ("Cash" if info["type"] == "Cash" else "Bank")
                 or not mop.enabled or mop.type != info["type"]
-                or [r.default_account for r in mop.accounts if r.company == doc.company] != [info["account"]]
+                or company_accounts != [info["account"]]
                 or (info["type"] != "Cash" and details.get("manual_confirmed") != 1)
                 or (mode in received and (frappe.utils.flt(received[mode]) <= 0 or frappe.utils.flt(received[mode]) != frappe.utils.flt(received[mode], digits)))
                 or value > frappe.utils.flt(received.get(mode))
@@ -170,7 +178,9 @@ if details.get("profile_split_version") == 2:
     if frappe.utils.flt(computed_base, 2) != base or frappe.utils.flt(computed_native, 0 if doc.currency == "KHR" else 2) != total:
         frappe.throw("Profile split tender totals differ")
     if drawer_change:
-        received_khr = sum([frappe.utils.flt(received[m]) * (rate if modes[m]["currency"] == "USD" else 1) for m in received])
+        received_khr = 0
+        for received_mode in received:
+            received_khr = received_khr + frappe.utils.flt(received[received_mode]) * (rate if modes[received_mode]["currency"] == "USD" else 1)
         returned_khr = change * (rate if modes[change_mode]["currency"] == "USD" else 1)
         due_khr = total * rate if doc.currency == "USD" else total
         if abs(received_khr - returned_khr - due_khr) > 0.000001:
@@ -179,7 +189,10 @@ if details.get("profile_split_version") == 2:
             frappe.throw("Invalid drawer change metadata")
         info = modes[change_mode]
         unit = info["currency"]
-        opening_rows = [r for r in opening.balance_details if r.mode_of_payment == change_mode]
+        opening_rows = []
+        for opening_row in opening.balance_details:
+            if opening_row.mode_of_payment == change_mode:
+                opening_rows.append(opening_row)
         if len(opening_rows) != 1:
             frappe.throw("Change drawer missing from opening entry")
         available = frappe.utils.flt(opening_rows[0].opening_amount)
@@ -248,8 +261,11 @@ if details.get("profile_split_version") == 2:
         if set(seen) != set(list(by_account.keys()) + [clearing_account]):
             frappe.throw("Split journal rows missing")
     else:
-        if details.get("journal_entry") or any(modes[m]["currency"] != doc.currency for m in modes):
-            frappe.throw("Direct split must use invoice-currency accounts")
+        if details.get("journal_entry"):
+            frappe.throw("Direct split must not use a journal")
+        for direct_mode in modes:
+            if modes[direct_mode]["currency"] != doc.currency:
+                frappe.throw("Direct split must use invoice-currency accounts")
         seen = []
         for row in doc.payments:
             info = expected.get(row.mode_of_payment)
@@ -310,8 +326,9 @@ elif details.get("strategy") == "bcn_mixed_currency_v1":
     if set(seen) != set(expected_rows.keys()):
         frappe.throw("Mixed journal has missing lines")
 elif details.get("strategy") != "bcn_clearing_v1":
-    if any(row.mode_of_payment == clearing_mode and row.amount for row in doc.payments):
-        frappe.throw("Use BCN POS mixed checkout for clearing payments")
+    for payment_row in doc.payments:
+        if payment_row.mode_of_payment == clearing_mode and payment_row.amount:
+            frappe.throw("Use BCN POS mixed checkout for clearing payments")
 
 
 # Independently check actual ERPNext payment rows, including ordinary sales
@@ -331,5 +348,5 @@ if doc.currency == "KHR" and doc.pos_profile:
         rate = frappe.utils.flt(details.get("usd_to_khr")) or (1 / frappe.utils.flt(doc.conversion_rate))
         candidate = [{"mode": p.mode_of_payment, "account": p.account, "native": frappe.utils.flt(p.amount),
             "base": frappe.utils.flt(p.base_amount, 2)} for p in doc.payments if p.amount or p.base_amount]
-        if not profile_khr_projection(doc, prior_khr, candidate, rate):
+        if not profile_khr_projection(doc, prior_khr, candidate, rate, profile_khr_invoice_supported):
             frappe.throw("KHR payment would cause a consolidation rounding difference. Change tender amounts or close shift first.")

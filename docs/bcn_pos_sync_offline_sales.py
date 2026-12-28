@@ -305,7 +305,7 @@ def profile_khr_invoice_supported(invoice, rate):
         and base == frappe.utils.flt(total * conversion, 2) and base == frappe.utils.flt(total / rate, 2))
 
 
-def profile_khr_projection(invoice, prior_invoices, candidate, rate):
+def profile_khr_projection(invoice, prior_invoices, candidate, rate, invoice_supported):
     # ERPNext merges payment rows by mode/account. Do not accept a tender
     # that would make the resulting company-currency ledger inconsistent.
     conversion = frappe.utils.flt(invoice.conversion_rate)
@@ -318,7 +318,7 @@ def profile_khr_projection(invoice, prior_invoices, candidate, rate):
     total_native = 0
     total_base = 0
     for source in list(prior_invoices) + [invoice]:
-        if (not profile_khr_invoice_supported(source, rate)
+        if (not invoice_supported(source, rate)
                 or frappe.utils.flt(source.conversion_rate) != conversion
                 or source.get("company") != invoice.get("company")
                 or any(source.get(field) != invoice.get(field) for field in dimensions)
@@ -924,7 +924,7 @@ else:
         if needs_projection:
             candidate = [{"mode": m, "account": expected_rows[m]["account"], "native": expected_rows[m]["amount"],
                 "base": frappe.utils.flt(expected_rows[m]["amount"] * conversion, 2)} for m in expected_rows]
-            if not profile_khr_projection(invoice, prior_khr, candidate, rate):
+            if not profile_khr_projection(invoice, prior_khr, candidate, rate, profile_khr_invoice_supported):
                 frappe.throw("This KHR split would cause a shift consolidation rounding difference. Change tender amounts or close the shift first.")
         elif currency == "KHR" and dynamic and not mixed:
             for m in expected_rows:

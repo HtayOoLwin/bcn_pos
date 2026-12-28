@@ -36,6 +36,16 @@ class MixedCashTest(unittest.TestCase):
                     self.assertFalse(isinstance(target, (ast.Tuple, ast.List)),
                         f"{script}:{node.lineno} uses restricted sequence unpacking")
 
+    def test_safe_exec_functions_do_not_resolve_script_local_helpers(self):
+        for path in (ROOT / "docs").glob("bcn_pos*.py"):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            names = {node.name for node in tree.body if isinstance(node, ast.FunctionDef)}
+            for function_node in tree.body:
+                if isinstance(function_node, ast.FunctionDef):
+                    calls = {node.func.id for node in ast.walk(function_node) if isinstance(node, ast.Call)
+                             and isinstance(node.func, ast.Name) and node.func.id in names}
+                    self.assertFalse(calls, f"{path.name}: {function_node.name} relies on local helpers: {calls}")
+
     def test_exact_small_usd_split(self):
         for script in SCRIPTS:
             settle = function(script, "mixed_cash_values")
@@ -153,14 +163,16 @@ class MixedCashDiagnosticsTest(unittest.TestCase):
                      db=Row(get_value=get_value), get_meta=lambda dt: Row(get_field=lambda field: True),
                      get_doc=get_doc)
         env = {"frappe": frappe, "json": json}
-        exec(compile(ast.Module(body=functions, type_ignores=[]), script, "exec"), env)
+        # Frappe safe_exec may use separate globals and locals for scripts.
+        local = {}
+        exec(compile(ast.Module(body=functions, type_ignores=[]), script, "exec"), env, local)
         profile = Row(company="Test Co", payments=[Row(mode_of_payment=mode) for mode in modes])
         invoice = Row(payments=[Row(mode_of_payment=mode, account=accounts[mode],
                                       type="General" if mode == "BCN POS Clearing" else "Cash") for mode in modes])
         opening = Row(balance_details=[Row(mode_of_payment="Cash KHR", opening_amount=0)])
         details = {"Cash USD": {"enabled": True, "reason": ""},
                    "Cash KHR": {"enabled": False, "reason": "Currency mismatch"}}
-        result = env["mixed_cash_config"](profile, opening, invoice, details)
+        result = local["mixed_cash_config"](profile, opening, invoice, details, local["mixed_cash_unavailable"])
         return result, details
 
     def test_reports_failed_checks_without_disabling_same_currency(self):
@@ -291,7 +303,6 @@ class ProfileSplitSettlementTest(unittest.TestCase):
         for script in (*SCRIPTS, "bcn_pos_clearing_invoice_submit_guard.py"):
             supported = function(script, "profile_khr_invoice_supported")
             project = function(script, "profile_khr_projection")
-            project.__globals__["profile_khr_invoice_supported"] = supported
             project.__globals__["frappe"].get_all = lambda *args, **kwargs: []
             def invoice(native, base, payments):
                 return Row(currency="KHR", is_return=0, taxes=[], items=[Row(net_amount=native, base_net_amount=base)],
@@ -301,14 +312,14 @@ class ProfileSplitSettlementTest(unittest.TestCase):
             candidate = [{"mode": "Clearing", "account": "USD Clearing", "native": 4700, "base": 1.15}]
             current = invoice(4700, 1.15, [])
             self.assertTrue(supported(current, 4100))
-            self.assertTrue(project(current, [], candidate, 4100))
-            self.assertFalse(project(current, [first], candidate, 4100))
+            self.assertTrue(project(current, [], candidate, 4100, supported))
+            self.assertFalse(project(current, [first], candidate, 4100, supported))
             direct = [{"mode": "Cash KHR", "account": "Cash", "native": 2050, "base": 0.5},
                       {"mode": "KHQR", "account": "Bank", "native": 2650, "base": 0.65}]
-            self.assertTrue(project(current, [], direct, 4100))
-            self.assertFalse(project(current, [first], direct, 4100))
+            self.assertTrue(project(current, [], direct, 4100, supported))
+            self.assertFalse(project(current, [first], direct, 4100, supported))
             exact = invoice(4100, 1, [Row(mode_of_payment="Clearing", account="USD Clearing", amount=4100, base_amount=1)])
-            self.assertTrue(project(current, [exact], candidate, 4100))
+            self.assertTrue(project(current, [exact], candidate, 4100, supported))
 
 
 class ProfileSplitClosingGuardTest(unittest.TestCase):
@@ -371,11 +382,11 @@ class ProfileSplitClosingGuardTest(unittest.TestCase):
                           expected_amount=0.76, closing_amount=0.76, difference=0)],
                       custom_bcn_cash_snapshot=json.dumps(snapshot))
         script = (ROOT / "docs" / "bcn_pos_clearing_closing_guard.py").read_text()
-        exec(script, {"frappe": frappe, "doc": closing, "json": json})
+        exec(script, {"frappe": frappe, "json": json}, {"doc": closing})
         snapshot["counted_native"]["Cash KHR"] = 2000
         closing.custom_bcn_cash_snapshot = json.dumps(snapshot)
         with self.assertRaises(Rejected):
-            exec(script, {"frappe": frappe, "doc": closing, "json": json})
+            exec(script, {"frappe": frappe, "json": json}, {"doc": closing})
 
     def test_profile_modes_close_without_named_cash_modes(self):
         self.run_guard()

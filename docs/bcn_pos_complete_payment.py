@@ -194,35 +194,35 @@ def verify_profile_payment(invoice, expected):
             frappe.throw("Payment row changed during validation")
         seen.append(row.mode_of_payment)
 
-def mixed_cash_config(profile, opening, invoice, mode_details):
+def mixed_cash_config(profile, opening, invoice, mode_details, unavailable):
     if frappe.utils.cint(frappe.form_dict.get("mixed_cash_version")) != 1:
-        return mixed_cash_unavailable(mode_details, "Update the POS app (mixed cash version 1 required)")
+        return unavailable(mode_details, "Update the POS app (mixed cash version 1 required)")
     closing_script = frappe.db.get_value("Server Script", {"api_method": "bcn_pos_shift", "disabled": 0}, "script")
     if not closing_script or "BCN mixed cash v1" not in closing_script:
-        return mixed_cash_unavailable(mode_details, "Update and enable the bcn_pos_shift API")
+        return unavailable(mode_details, "Update and enable the bcn_pos_shift API")
     if not frappe.get_meta("Company").get_field("custom_default_pos_clearing_account"):
-        return mixed_cash_unavailable(mode_details, "Missing Company.custom_default_pos_clearing_account")
+        return unavailable(mode_details, "Missing Company.custom_default_pos_clearing_account")
     if not frappe.get_meta("POS Closing Entry").get_field("custom_bcn_cash_snapshot"):
-        return mixed_cash_unavailable(mode_details, "Missing POS Closing Entry.custom_bcn_cash_snapshot")
+        return unavailable(mode_details, "Missing POS Closing Entry.custom_bcn_cash_snapshot")
     for guard in ("BCN POS Clearing Invoice Submit Guard", "BCN POS Clearing Invoice Cancel Guard", "BCN POS Clearing Journal Cancel Guard", "BCN POS Clearing Closing Guard"):
         script = frappe.db.get_value("Server Script", guard, ["disabled", "script"], as_dict=True)
         if not script or script.disabled or "BCN mixed cash v1" not in (script.script or ""):
-            return mixed_cash_unavailable(mode_details, "Update and enable Server Script: " + guard)
+            return unavailable(mode_details, "Update and enable Server Script: " + guard)
     if not frappe.get_meta("POS Opening Entry").get_field("custom_bcn_native_cash_snapshot"):
-        return mixed_cash_unavailable(mode_details, "Missing POS Opening Entry.custom_bcn_native_cash_snapshot")
+        return unavailable(mode_details, "Missing POS Opening Entry.custom_bcn_native_cash_snapshot")
     if not frappe.get_meta("POS Closing Entry").get_field("custom_bcn_native_cash_snapshot"):
-        return mixed_cash_unavailable(mode_details, "Missing POS Closing Entry.custom_bcn_native_cash_snapshot")
+        return unavailable(mode_details, "Missing POS Closing Entry.custom_bcn_native_cash_snapshot")
     clearing = frappe.db.get_value("Company", profile.company, "custom_default_pos_clearing_account")
     accounts = {"BCN POS Clearing": clearing}
     if not clearing:
-        return mixed_cash_unavailable(mode_details, "Set the Company Default POS Clearing Account")
+        return unavailable(mode_details, "Set the Company Default POS Clearing Account")
     configured = [row.mode_of_payment for row in profile.payments]
     for mode in ("Cash USD", "Cash KHR", "BCN POS Clearing"):
         if mode not in configured:
-            return mixed_cash_unavailable(mode_details, "Add " + mode + " to the POS Profile payment methods")
+            return unavailable(mode_details, "Add " + mode + " to the POS Profile payment methods")
         rows = [p for p in invoice.payments if p.mode_of_payment == mode]
         if len(rows) != 1:
-            return mixed_cash_unavailable(mode_details, "Expected one invoice payment row for " + mode)
+            return unavailable(mode_details, "Expected one invoice payment row for " + mode)
         payment = rows[0]
         account = frappe.db.get_value("Account", payment.account, ["company", "account_currency", "root_type", "account_type", "is_group", "disabled"], as_dict=True)
         mop = frappe.get_doc("Mode of Payment", mode)
@@ -232,29 +232,29 @@ def mixed_cash_config(profile, opening, invoice, mode_details):
         if (not account or account.company != profile.company or account.account_currency != expected_currency
                 or account.root_type != "Asset" or account.disabled or account.is_group or not mop.enabled
                 or mop.type != expected_type or payment.type != expected_type or mappings != [payment.account]):
-            return mixed_cash_unavailable(mode_details, "Check " + mode + ": enabled Mode of Payment, company account, " + expected_currency + " currency, " + expected_type + " type and account mapping")
+            return unavailable(mode_details, "Check " + mode + ": enabled Mode of Payment, company account, " + expected_currency + " currency, " + expected_type + " type and account mapping")
         if mode == "BCN POS Clearing":
             if payment.account != clearing or account.account_type != "Bank":
-                return mixed_cash_unavailable(mode_details, "BCN POS Clearing must map to a dedicated Company USD Bank-type clearing ledger")
+                return unavailable(mode_details, "BCN POS Clearing must map to a dedicated Company USD Bank-type clearing ledger")
         else:
             if account.account_type != "Cash":
-                return mixed_cash_unavailable(mode_details, "Set Account Type to Cash for " + mode)
+                return unavailable(mode_details, "Set Account Type to Cash for " + mode)
             accounts[mode] = payment.account
     if len(set(accounts.values())) != 3:
-        return mixed_cash_unavailable(mode_details, "Cash USD, Cash KHR and BCN POS Clearing must use distinct accounts")
+        return unavailable(mode_details, "Cash USD, Cash KHR and BCN POS Clearing must use distinct accounts")
     native_rows = [row for row in opening.balance_details if row.mode_of_payment == "Cash KHR"]
     if len(native_rows) != 1 or (native_rows[0].opening_amount and not opening.get("custom_bcn_native_cash_snapshot")):
-        return mixed_cash_unavailable(mode_details, "Close the old shift and open a new shift with a native KHR opening balance row/snapshot")
+        return unavailable(mode_details, "Close the old shift and open a new shift with a native KHR opening balance row/snapshot")
     if opening.get("custom_bcn_native_cash_snapshot"):
         native = json.loads(opening.custom_bcn_native_cash_snapshot)
         if native.get("account") != accounts["Cash KHR"] or native.get("version") != 1:
-            return mixed_cash_unavailable(mode_details, "Open a new shift with the current Cash KHR account and native cash snapshot version 1")
+            return unavailable(mode_details, "Open a new shift with the current Cash KHR account and native cash snapshot version 1")
     try:
         probe = frappe.get_doc({"doctype": "Journal Entry", "company": profile.company})
         probe.check_permission("create")
         probe.check_permission("submit")
     except Exception:
-        return mixed_cash_unavailable(mode_details, "Cashier needs Journal Entry Create and Submit permission")
+        return unavailable(mode_details, "Cashier needs Journal Entry Create and Submit permission")
     for mode in ("Cash USD", "Cash KHR"):
         mode_details[mode].update({"enabled": True, "reason": "", "mixed_cash": True,
             "clearing_account": clearing, "account": accounts[mode], "type": "Cash",
@@ -309,7 +309,7 @@ def profile_khr_invoice_supported(invoice, rate):
         and base == frappe.utils.flt(total * conversion, 2) and base == frappe.utils.flt(total / rate, 2))
 
 
-def profile_khr_projection(invoice, prior_invoices, candidate, rate):
+def profile_khr_projection(invoice, prior_invoices, candidate, rate, invoice_supported):
     # ERPNext merges payment rows by mode/account. Do not accept a tender
     # that would make the resulting company-currency ledger inconsistent.
     conversion = frappe.utils.flt(invoice.conversion_rate)
@@ -322,7 +322,7 @@ def profile_khr_projection(invoice, prior_invoices, candidate, rate):
     total_native = 0
     total_base = 0
     for source in list(prior_invoices) + [invoice]:
-        if (not profile_khr_invoice_supported(source, rate)
+        if (not invoice_supported(source, rate)
                 or frappe.utils.flt(source.conversion_rate) != conversion
                 or source.get("company") != invoice.get("company")
                 or any(source.get(field) != invoice.get(field) for field in dimensions)
@@ -697,7 +697,7 @@ else:
             if not profile_khr_invoice_supported(prior_invoice, rate) or frappe.utils.flt(prior_invoice.conversion_rate) != conversion:
                 profile_compatible = False
     if legacy_compatible:
-        mixed_accounts = mixed_cash_config(profile, opening, invoice, mode_details)
+        mixed_accounts = mixed_cash_config(profile, opening, invoice, mode_details, mixed_cash_unavailable)
     else:
         mixed_cash_unavailable(mode_details, "This KHR bill requires compatible rounding and consolidation")
     if profile_compatible:
@@ -837,7 +837,7 @@ else:
         if needs_projection:
             candidate = [{"mode": m, "account": expected_rows[m]["account"], "native": expected_rows[m]["amount"],
                 "base": frappe.utils.flt(expected_rows[m]["amount"] * conversion, 2)} for m in expected_rows]
-            if not profile_khr_projection(invoice, prior_khr, candidate, rate):
+            if not profile_khr_projection(invoice, prior_khr, candidate, rate, profile_khr_invoice_supported):
                 frappe.throw("This KHR split would cause a shift consolidation rounding difference. Change tender amounts or close the shift first.")
         elif currency == "KHR" and dynamic and not mixed:
             for m in expected_rows:

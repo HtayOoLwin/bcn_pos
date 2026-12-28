@@ -173,8 +173,9 @@ if not opening.get("custom_bcn_cash_snapshot"):
         counted = end.get("counted_native") or {}
         mixed = end.get("mixed_cash") or {}
         for mode in foreign_direct:
-            if any(r.mode_of_payment == mode and r.opening_amount for r in opening.balance_details):
-                frappe.throw("Additional KHR modes must begin at zero")
+            for opening_row in opening.balance_details:
+                if opening_row.mode_of_payment == mode and opening_row.opening_amount:
+                    frappe.throw("Additional KHR modes must begin at zero")
             expected_direct = 0
             for source_row in doc.get("pos_invoices") or doc.get("pos_transactions") or []:
                 source = frappe.get_doc("POS Invoice", source_row.pos_invoice)
