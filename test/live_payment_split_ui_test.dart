@@ -117,7 +117,7 @@ void main() {
     expect(methodChoices(tester, 'KHQR'), contains('Cash KHR'));
   });
 
-  testWidgets('retry restores selected split rows and confirmed QR submits original payload', (tester) async {
+  testWidgets('retry restores split rows and completing acknowledges QR without a checkbox', (tester) async {
     Object? result;
     await openPayment(tester, previous: {
       'tenders': {'Cash KHR': 4100, 'KHQR': 6150},
@@ -127,12 +127,20 @@ void main() {
     expect(tester.widget<TextField>(amount('KHQR')).controller!.text, '6,150');
     expect(amount('Cash USD'), findsNothing);
     final complete = find.widgetWithText(FilledButton, 'Complete & Print');
-    expect(tester.widget<FilledButton>(complete).onPressed, isNull);
+    expect(find.byType(CheckboxListTile), findsNothing);
+    expect(tester.widget<FilledButton>(complete).onPressed, isNotNull);
 
-    await tester.tap(find.byType(CheckboxListTile));
+    // Insufficient payment must remain blocked even without a checkbox.
+    await tester.enterText(amount('KHQR'), '6149');
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(complete).onPressed, isNull);
+    await tester.enterText(amount('KHQR'), '6150');
     await tester.pumpAndSettle();
     expect(tester.widget<FilledButton>(complete).onPressed, isNotNull);
-    await tester.tap(complete);
+    tester.widget<TextField>(amount('KHQR')).onSubmitted?.call('6150');
+    await tester.pumpAndSettle();
+    expect(result, isNull);
+    await tapVisible(tester, complete);
     await tester.pumpAndSettle();
     expect(result, isA<Map<String, dynamic>>());
     final payload = result as Map<String, dynamic>;

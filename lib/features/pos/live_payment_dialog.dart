@@ -46,7 +46,6 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
   );
   bool _split = false;
   final List<String> _splitModes = [];
-  bool _manualConfirmed = false;
   String? _changeMode;
   List<String> get _profileModes => _inputs.keys.where(
       (mode) => ProfileSplitTender.valid(widget.modeDetails[mode])).toList();
@@ -62,7 +61,6 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
     setState(() {
       _split = false;
       _splitModes.clear();
-      _manualConfirmed = false;
       _changeMode = null;
       _changeCurrency = _currency(mode);
       _selectedMode = mode;
@@ -196,7 +194,6 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
       _splitModes
         ..clear()
         ..add(initial);
-      _manualConfirmed = false;
       _changeMode = null;
       for (final entry in _inputs.entries) {
         if (entry.key != initial) entry.value.clear();
@@ -212,7 +209,6 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
       final mode = available.first;
       _inputs[mode]!.clear();
       _splitModes.add(mode);
-      _manualConfirmed = false;
     });
   }
 
@@ -224,7 +220,6 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
       _inputs[previous]!.clear();
       _inputs[next]!.clear();
       _splitModes[index] = next;
-      _manualConfirmed = false;
       if (_changeMode == previous) _changeMode = null;
     });
   }
@@ -234,7 +229,6 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
     setState(() {
       _splitModes.remove(mode);
       _inputs[mode]!.clear();
-      _manualConfirmed = false;
       if (_changeMode == mode) _changeMode = null;
     });
   }
@@ -318,7 +312,6 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
       _selectedMode = tenders.keys.first.toString();
       _changeCurrency = previous?['change_currency']?.toString();
       _changeMode = previous?['change_mode']?.toString();
-      _manualConfirmed = false;
       for (final entry in tenders.entries) {
         final value = Decimal.tryParse(entry.value.toString());
         if (value != null && value > Decimal.zero) _inputs[entry.key]!.text = _groupAmount(value.toString());
@@ -378,7 +371,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
     final changeMode = cashModes.contains(_changeMode) ? _changeMode! :
         cashModes.firstWhere((mode) => _currency(mode) == widget.currency,
             orElse: () => cashModes.isEmpty ? '' : cashModes.first);
-    final needsConfirmation = dynamicPayment && tenders.keys.any((mode) => !_cash(mode));
+    final hasNonCashTender = dynamicPayment && tenders.keys.any((mode) => !_cash(mode));
     final changeUnit = dynamicPayment ? (changeMode.isEmpty ? widget.currency : _currency(changeMode)) :
         (mixed ? (_split ? (_changeCurrency ?? widget.currency) : activeCurrency) : widget.currency);
     Decimal? nativeChange = change;
@@ -406,7 +399,6 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
     final statusAmount = short ? remaining : nativeChange;
     final canComplete = tenders != null && tenders.isNotEmpty && !invalid &&
         payable > Decimal.zero && nativeChange != null && mixedError == null &&
-        (!needsConfirmation || _manualConfirmed) &&
         (dynamicPayment || mixed || !short && (_cash(effectiveMode) || received == payable));
 
     final changeTenders = tenders ?? <String, double>{};
@@ -438,7 +430,9 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
         'change_currency': changeUnit,
         if (dynamicPayment) 'change_mode': changeMode,
         if (dynamicPayment) 'profile_split_version': 2,
-        if (dynamicPayment) 'manual_confirmed': _manualConfirmed ? 1 : 0,
+        // Completing the sale is the cashier's acknowledgement of the
+        // recorded external payment; this does not verify a gateway payment.
+        if (dynamicPayment) 'manual_confirmed': hasNonCashTender ? 1 : 0,
         'change_amount': double.parse(confirmedChange.toString()),
         'remark': _remark.text.trim(),
       });
@@ -604,8 +598,10 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                           contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
                           errorText: _amount(mode) == null ? 'Invalid amount' : null),
                         style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                        onChanged: (_) => setState(() => _manualConfirmed = false),
-                        onSubmitted: (_) => complete(),
+                        onChanged: (_) => setState(() {}),
+                        onSubmitted: (_) {
+                          if (!hasNonCashTender) complete();
+                        },
                       )),
                       SizedBox(width: 40, child: IconButton(
                         key: ValueKey('split-remove-$mode'),
@@ -646,8 +642,10 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                   errorText: _amount(_selectedMode) == null ? 'Invalid amount' : null,
                 ),
                 style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
-                onChanged: (_) => setState(() => _manualConfirmed = false),
-                onSubmitted: (_) => complete(),
+                onChanged: (_) => setState(() {}),
+                onSubmitted: (_) {
+                  if (!hasNonCashTender) complete();
+                },
               ),
               if (!_split && dynamicPayment && change != null && change > Decimal.zero && cashModes.isNotEmpty)
                 DropdownButtonFormField<String>(
@@ -657,12 +655,6 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                   items: [for (final mode in cashModes)
                     DropdownMenuItem(value: mode, child: Text('$mode (${_currency(mode)})'))],
                   onChanged: (value) => setState(() => _changeMode = value)),
-              if (needsConfirmation)
-                CheckboxListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(_split ? 'Confirm non-cash payment received' : 'I confirmed receipt of the non-cash payment.'),
-                  value: _manualConfirmed,
-                  onChanged: (value) => setState(() => _manualConfirmed = value ?? false)),
               if (_split) ...[
                 const Divider(height: 16),
                 Row(children: [
@@ -731,11 +723,16 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                 style: const TextStyle(fontSize: 13),
               ),
               const SizedBox(height: 8),
-              SizedBox(height: 38, child: FilledButton(
-                key: const ValueKey('payment-complete'),
-                onPressed: canComplete ? complete : null,
-                child: Text(widget.offline ? 'Save Offline Cash' : 'Complete & Print',
-                  style: const TextStyle(fontWeight: FontWeight.w600)),
+              SizedBox(height: 38, child: Tooltip(
+                message: hasNonCashTender
+                    ? 'Completing records the external payment as received. Verify receipt before completing.'
+                    : widget.offline ? 'Save offline payment' : 'Complete & Print',
+                child: FilledButton(
+                  key: const ValueKey('payment-complete'),
+                  onPressed: canComplete ? complete : null,
+                  child: Text(widget.offline ? 'Save Offline Cash' : 'Complete & Print',
+                    style: const TextStyle(fontWeight: FontWeight.w600)),
+                ),
               )),
             ]),
           )),
