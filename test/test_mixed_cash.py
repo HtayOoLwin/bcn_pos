@@ -230,8 +230,39 @@ class ProfileSplitSettlementTest(unittest.TestCase):
             settle = function(script, "profile_split_values")
             result = settle({"A": 20500, "B": 20500}, modes, "KHR", 41000, 4100, "", 0, 10)
             self.assertFalse(result["cross"])
+            result = settle({"A": 2050, "B": 2650}, modes, "KHR", 4700, 4100, "", 0, 1.15)
+            self.assertFalse(result["cross"])
             with self.assertRaises(Rejected):
-                settle({"A": 20501, "B": 20499}, modes, "KHR", 41000, 4100, "", 0, 10)
+                settle({"A": 2350, "B": 2350}, modes, "KHR", 4700, 4100, "", 0, 1.15)
+
+    def test_rounded_khr_cross_tender(self):
+        for script in SCRIPTS:
+            settle = function(script, "profile_split_values")
+            result = settle({"USD till": 0.5, "KHQR": 2650}, self.modes(), "KHR", 4700, 4100, "", 0, 1.15)
+            self.assertTrue(result["cross"])
+
+    def test_khr_consolidation_projection(self):
+        for script in (*SCRIPTS, "bcn_pos_clearing_invoice_submit_guard.py"):
+            supported = function(script, "profile_khr_invoice_supported")
+            project = function(script, "profile_khr_projection")
+            project.__globals__["profile_khr_invoice_supported"] = supported
+            project.__globals__["frappe"].get_all = lambda *args, **kwargs: []
+            def invoice(native, base, payments):
+                return Row(currency="KHR", is_return=0, taxes=[], items=[Row(net_amount=native, base_net_amount=base)],
+                           conversion_rate=1/4100, grand_total=native, net_total=native, rounded_total=native,
+                           base_grand_total=base, base_net_total=base, base_rounded_total=base, payments=payments)
+            first = invoice(4700, 1.15, [Row(mode_of_payment="Clearing", account="USD Clearing", amount=4700, base_amount=1.15)])
+            candidate = [{"mode": "Clearing", "account": "USD Clearing", "native": 4700, "base": 1.15}]
+            current = invoice(4700, 1.15, [])
+            self.assertTrue(supported(current, 4100))
+            self.assertTrue(project(current, [], candidate, 4100))
+            self.assertFalse(project(current, [first], candidate, 4100))
+            direct = [{"mode": "Cash KHR", "account": "Cash", "native": 2050, "base": 0.5},
+                      {"mode": "KHQR", "account": "Bank", "native": 2650, "base": 0.65}]
+            self.assertTrue(project(current, [], direct, 4100))
+            self.assertFalse(project(current, [first], direct, 4100))
+            exact = invoice(4100, 1, [Row(mode_of_payment="Clearing", account="USD Clearing", amount=4100, base_amount=1)])
+            self.assertTrue(project(current, [exact], candidate, 4100))
 
 
 class ProfileSplitClosingGuardTest(unittest.TestCase):

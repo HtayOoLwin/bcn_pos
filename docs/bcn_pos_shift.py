@@ -1,3 +1,4 @@
+# BCN profile KHR projection v1
 # BCN profile split v2
 # BCN mixed cash v1
 # Server Script: API / bcn_pos_shift / Allow Guest = No
@@ -328,7 +329,7 @@ elif action in ("summary", "close", "status"):
                     if customer not in groups:
                         groups[customer] = {"currency": invoice.currency, "rate": conversion, "payments": {},
                             "native_payable": 0, "base_item_total": 0, "safe_cash_only": True, "dimensions": [],
-                            "receivable_accounts": [], "invoice_count": 0}
+                            "receivable_accounts": [], "invoice_count": 0, "profile_split": False}
                     group = groups[customer]
                     if group["currency"] != invoice.currency or group["rate"] != conversion:
                         frappe.throw("Standard consolidation cannot mix currency or exchange rates for customer " + customer)
@@ -371,6 +372,8 @@ elif action in ("summary", "close", "status"):
                             or frappe.utils.flt(nonzero_payments[0].amount) != payable):
                         group["safe_cash_only"] = False
                 details = json.loads(invoice.get("custom_bcn_tender_details") or "{}")
+                if doctype == "POS Invoice" and details.get("profile_split_version") == 2:
+                    group["profile_split"] = True
                 mixed_sale = details.get("strategy") == "bcn_mixed_currency_v1"
                 if mixed_sale:
                     dynamic = details.get("profile_split_version") == 2
@@ -484,6 +487,12 @@ elif action in ("summary", "close", "status"):
             for customer in sorted(groups.keys()):
                 group = groups[customer]
                 active_keys = sorted([key for key in group["payments"] if group["payments"][key]["native"] or group["payments"][key]["base"]])
+                if group["currency"] == "KHR" and group["profile_split"]:
+                    merged_total = frappe.utils.flt(sum([frappe.utils.flt(group["payments"][key]["native"] * group["rate"], 2) for key in active_keys]), 2)
+                    if (merged_total != frappe.utils.flt(group["base_item_total"], 2)
+                            or merged_total != frappe.utils.flt(group["native_payable"] * group["rate"], 2)
+                            or len(group["dimensions"]) != 1 or len(group["receivable_accounts"]) != 1):
+                        frappe.throw("KHR profile split consolidation does not balance for " + customer)
                 for key in active_keys:
                     values = group["payments"][key]
                     merged_base = frappe.utils.flt(values["native"] * group["rate"], 2)

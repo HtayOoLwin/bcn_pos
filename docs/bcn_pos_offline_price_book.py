@@ -50,6 +50,10 @@ def profile_split_config(profile, opening, invoice, mode_details, allow_cross):
         p = matches[0]
         a = frappe.db.get_value("Account", p.account, ["company", "root_type", "account_type", "account_currency", "disabled", "is_group"], as_dict=True) if p.account else None
         mop = frappe.get_doc("Mode of Payment", mode)
+        if a and mop.type in ("Cash", "Bank", "General") and a.account_type != ("Cash" if mop.type == "Cash" else "Bank"):
+            mode_details[mode]["enabled"] = False
+            mode_details[mode]["reason"] = "Payment type does not match ledger account type (" + mop.type + " / " + (a.account_type or "Unset") + ")"
+            continue
         if (not a or a.company != profile.company or a.root_type != "Asset" or a.disabled or a.is_group or a.account_currency not in ("USD", "KHR")
                 or not mop.enabled or mop.type not in ("Cash", "Bank", "General") or p.type != mop.type
                 or a.account_type != ("Cash" if mop.type == "Cash" else "Bank")
@@ -58,6 +62,8 @@ def profile_split_config(profile, opening, invoice, mode_details, allow_cross):
             continue
         openings = [r for r in opening.balance_details if r.mode_of_payment == mode]
         if len(openings) != 1:
+            mode_details[mode]["enabled"] = False
+            mode_details[mode]["reason"] = "Payment method missing from shift opening; close and reopen shift"
             continue
         if a.account_currency == "KHR":
             if mode == "Cash KHR":
@@ -70,7 +76,7 @@ def profile_split_config(profile, opening, invoice, mode_details, allow_cross):
                 continue
         if a.account_currency != invoice.currency and not clearing_ok:
             continue
-        # KHR split is allowed only for proven exact USD-cent invoice rows.
+        # KHR split requires proven consolidation-compatible invoice rows.
         if invoice.currency == "KHR" and not allow_cross:
             continue
         result[mode] = {"account": p.account, "currency": a.account_currency, "type": mop.type}

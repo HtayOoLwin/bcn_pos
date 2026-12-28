@@ -1,3 +1,81 @@
+# BCN profile KHR projection v1
+def profile_khr_invoice_supported(invoice, rate):
+    if invoice.currency != "KHR" or invoice.is_return or invoice.taxes or not invoice.items:
+        return False
+    for field in ("discount_amount", "additional_discount_percentage", "rounding_adjustment", "base_rounding_adjustment",
+            "write_off_amount", "base_write_off_amount", "loyalty_amount", "change_amount", "base_change_amount"):
+        if frappe.utils.flt(invoice.get(field)):
+            return False
+    conversion = frappe.utils.flt(invoice.conversion_rate)
+    if not rate > 0 or abs(conversion * rate - 1) > 0.00001:
+        return False
+    total = frappe.utils.flt(invoice.grand_total)
+    if total <= 0 or frappe.utils.flt(invoice.rounded_total or total) != total or frappe.utils.flt(invoice.net_total) != total:
+        return False
+    native = 0
+    base = 0
+    for item in invoice.items:
+        value = frappe.utils.flt(item.net_amount)
+        amount = frappe.utils.flt(item.base_net_amount, 2)
+        if amount != frappe.utils.flt(value * conversion, 2):
+            return False
+        native = native + value
+        base = base + amount
+    base = frappe.utils.flt(base, 2)
+    return (frappe.utils.flt(native) == total and base == frappe.utils.flt(invoice.base_grand_total, 2)
+        and base == frappe.utils.flt(invoice.base_net_total, 2)
+        and base == frappe.utils.flt(invoice.base_rounded_total or invoice.base_grand_total, 2)
+        and base == frappe.utils.flt(total * conversion, 2) and base == frappe.utils.flt(total / rate, 2))
+
+
+def profile_khr_projection(invoice, prior_invoices, candidate, rate):
+    # ERPNext merges payment rows by mode/account. Do not accept a tender
+    # that would make the resulting company-currency ledger inconsistent.
+    conversion = frappe.utils.flt(invoice.conversion_rate)
+    grouped = {}
+    mode_accounts = {}
+    dimensions = ["cost_center", "project"]
+    for dimension in frappe.get_all("Accounting Dimension", filters={"disabled": 0}, fields=["fieldname"]):
+        if dimension.fieldname not in dimensions:
+            dimensions.append(dimension.fieldname)
+    total_native = 0
+    total_base = 0
+    for source in list(prior_invoices) + [invoice]:
+        if (not profile_khr_invoice_supported(source, rate)
+                or frappe.utils.flt(source.conversion_rate) != conversion
+                or source.get("company") != invoice.get("company")
+                or any(source.get(field) != invoice.get(field) for field in dimensions)
+                or (source.get("debit_to") and invoice.get("debit_to") and source.get("debit_to") != invoice.get("debit_to"))):
+            return False
+        rows = candidate if source is invoice else [{"mode": p.mode_of_payment, "account": p.account,
+            "native": frappe.utils.flt(p.amount), "base": frappe.utils.flt(p.base_amount, 2)} for p in source.payments if p.amount or p.base_amount]
+        native = 0
+        base = 0
+        for row in rows:
+            if (not row["account"] or row["native"] <= 0 or row["base"] != frappe.utils.flt(row["native"] * conversion, 2)):
+                return False
+            if row["mode"] in mode_accounts and mode_accounts[row["mode"]] != row["account"]:
+                return False
+            mode_accounts[row["mode"]] = row["account"]
+            key = row["mode"] + "|" + row["account"]
+            if key not in grouped:
+                grouped[key] = {"native": 0, "base": 0}
+            grouped[key]["native"] = grouped[key]["native"] + row["native"]
+            grouped[key]["base"] = grouped[key]["base"] + row["base"]
+            native = native + row["native"]
+            base = base + row["base"]
+        if (frappe.utils.flt(native) != frappe.utils.flt(source.grand_total)
+                or frappe.utils.flt(base, 2) != frappe.utils.flt(source.base_grand_total, 2)):
+            return False
+        total_native = total_native + native
+        total_base = total_base + base
+    for key in grouped:
+        row = grouped[key]
+        if frappe.utils.flt(row["native"] * conversion, 2) != frappe.utils.flt(row["base"], 2):
+            return False
+    return frappe.utils.flt(total_native * conversion, 2) == frappe.utils.flt(total_base, 2)
+
+
 # BCN mixed cash v1
 # Server Script: DocType Event / POS Invoice / Before Submit
 # Name: BCN POS Clearing Invoice Submit Guard
@@ -76,8 +154,6 @@ if details.get("profile_split_version") == 2:
                 or not 0 <= value <= frappe.utils.flt(received[mode])
                 or value != frappe.utils.flt(frappe.utils.flt(received[mode]) - (change if mode == change_mode else 0), digits)):
             frappe.throw("Invalid profile split tender: " + mode)
-        if not cross and doc.currency == "KHR" and abs(frappe.utils.flt(value / rate, 2) * rate - value) > 0.000001:
-            frappe.throw("Direct KHR split row does not convert exactly")
         computed_base = computed_base + frappe.utils.flt(value if unit == "USD" else value / rate, 2)
         computed_native = computed_native + (value if unit == doc.currency else (value * rate if doc.currency == "KHR" else value / rate))
         if value:
@@ -176,3 +252,23 @@ elif details.get("strategy") != "bcn_clearing_v1":
     if any(row.mode_of_payment == clearing_mode and row.amount for row in doc.payments):
         frappe.throw("Use BCN POS mixed checkout for clearing payments")
 
+
+# Independently check actual ERPNext payment rows, including ordinary sales
+# submitted after a profile split in the same consolidation group.
+if doc.currency == "KHR" and doc.pos_profile:
+    prior_khr = []
+    needs_projection = details.get("profile_split_version") == 2
+    for prior in frappe.get_list("POS Invoice", filters={"owner": doc.owner, "pos_profile": doc.pos_profile,
+            "docstatus": 1, "consolidated_invoice": ["is", "not set"], "customer": doc.customer,
+            "name": ["!=", doc.name]}, fields=["name"], limit_page_length=0):
+        source = frappe.get_doc("POS Invoice", prior.name)
+        prior_khr.append(source)
+        old_details = json.loads(source.get("custom_bcn_tender_details") or "{}")
+        if old_details.get("profile_split_version") == 2:
+            needs_projection = True
+    if needs_projection:
+        rate = frappe.utils.flt(details.get("usd_to_khr")) or (1 / frappe.utils.flt(doc.conversion_rate))
+        candidate = [{"mode": p.mode_of_payment, "account": p.account, "native": frappe.utils.flt(p.amount),
+            "base": frappe.utils.flt(p.base_amount, 2)} for p in doc.payments if p.amount or p.base_amount]
+        if not profile_khr_projection(doc, prior_khr, candidate, rate):
+            frappe.throw("KHR payment would cause a consolidation rounding difference. Change tender amounts or close shift first.")

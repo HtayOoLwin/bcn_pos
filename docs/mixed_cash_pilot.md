@@ -69,3 +69,22 @@ contain the v2 marker. Close old shifts and sync pending sales before updating.
   production. No live deployment is implied.
 - New mixed tender metadata is split_modes, split_received, split_net and
   change_mode; update custom print formats if they rely on v1-only cash keys.
+
+## KHR rounded profile split (online checkout)
+Deploy the updated bcn_pos_complete_payment, bcn_pos_sync_offline_sales,
+bcn_pos_shift and BCN POS Clearing Invoice Submit Guard together. The updated
+bcn_pos_offline_price_book adds better configuration diagnostics. A non-exact
+KHR invoice such as 4,700 at 4,100 KHR/USD may use 0.50 USD + 2,650 KHR
+or split eligible KHR modes, if native and base amounts both reconcile.
+Each payment account's projected consolidated base and aggregate invoice base
+must still reconcile. For example, two 4,700 KHR bills each posted as USD 1.15
+may total USD 2.30 individually but USD 2.29 on consolidation; the second
+payment is rejected before posting. Do not change the invoice amount or force
+a write-off. Close the shift or use another compatible tender. Cached offline
+quotes retain the stricter existing exact-cent eligibility until an offline
+consolidation reservation strategy is implemented. Test actual ERPNext GL
+and shift closing on a demo site before rollout.
+
+For KHQR connected to a KHR Bank account, use Mode of Payment Type Bank
+(or General), assign it in POS Profile, sync pending sales, and open a fresh
+shift with a KHQR opening amount of zero. No payment provider is invoked.

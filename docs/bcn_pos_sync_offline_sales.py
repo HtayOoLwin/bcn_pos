@@ -45,6 +45,10 @@ def profile_split_config(profile, opening, invoice, mode_details, allow_cross):
         p = matches[0]
         a = frappe.db.get_value("Account", p.account, ["company", "root_type", "account_type", "account_currency", "disabled", "is_group"], as_dict=True) if p.account else None
         mop = frappe.get_doc("Mode of Payment", mode)
+        if a and mop.type in ("Cash", "Bank", "General") and a.account_type != ("Cash" if mop.type == "Cash" else "Bank"):
+            mode_details[mode]["enabled"] = False
+            mode_details[mode]["reason"] = "Payment type does not match ledger account type (" + mop.type + " / " + (a.account_type or "Unset") + ")"
+            continue
         if (not a or a.company != profile.company or a.root_type != "Asset" or a.disabled or a.is_group or a.account_currency not in ("USD", "KHR")
                 or not mop.enabled or mop.type not in ("Cash", "Bank", "General") or p.type != mop.type
                 or a.account_type != ("Cash" if mop.type == "Cash" else "Bank")
@@ -53,6 +57,8 @@ def profile_split_config(profile, opening, invoice, mode_details, allow_cross):
             continue
         openings = [r for r in opening.balance_details if r.mode_of_payment == mode]
         if len(openings) != 1:
+            mode_details[mode]["enabled"] = False
+            mode_details[mode]["reason"] = "Payment method missing from shift opening; close and reopen shift"
             continue
         if a.account_currency == "KHR":
             if mode == "Cash KHR":
@@ -65,7 +71,7 @@ def profile_split_config(profile, opening, invoice, mode_details, allow_cross):
                 continue
         if a.account_currency != invoice.currency and not clearing_ok:
             continue
-        # KHR split is allowed only for proven exact USD-cent invoice rows.
+        # KHR split requires proven consolidation-compatible invoice rows.
         if invoice.currency == "KHR" and not allow_cross:
             continue
         result[mode] = {"account": p.account, "currency": a.account_currency, "type": mop.type}
@@ -118,9 +124,6 @@ def profile_split_values(tenders, modes, currency, total, rate, change_mode, sup
         converted = value if unit == "USD" else value / rate
         if abs(converted * 100 - int(converted * 100) - 0.5) < 0.0000001:
             frappe.throw("Tender conversion is at a rounding midpoint")
-        # Prevent drift when ERPNext merges multiple KHR payment rows.
-        if currency == "KHR" and not cross and abs(converted - frappe.utils.flt(converted, 2)) > 0.0000001:
-            frappe.throw("KHR split payment rows must each convert to exact USD cents")
         base = base + frappe.utils.flt(converted, 2)
         actual = actual + (value if unit == currency else (value * rate if currency == "KHR" else value / rate))
     if frappe.utils.flt(base, 2) != base_total or frappe.utils.flt(actual, 0 if currency == "KHR" else 2) != total:
@@ -257,6 +260,93 @@ def mixed_khr_eligible(invoice, rate):
         if abs(value - frappe.utils.flt(value / rate, 2) * rate) > 0.000001:
             return False
     return frappe.utils.flt(invoice.base_rounded_total or invoice.base_grand_total, 2) == frappe.utils.flt(total / rate, 2)
+
+# BCN profile KHR projection v1
+def profile_khr_invoice_supported(invoice, rate):
+    if invoice.currency != "KHR" or invoice.is_return or invoice.taxes or not invoice.items:
+        return False
+    for field in ("discount_amount", "additional_discount_percentage", "rounding_adjustment", "base_rounding_adjustment",
+            "write_off_amount", "base_write_off_amount", "loyalty_amount", "change_amount", "base_change_amount"):
+        if frappe.utils.flt(invoice.get(field)):
+            return False
+    conversion = frappe.utils.flt(invoice.conversion_rate)
+    if not rate > 0 or abs(conversion * rate - 1) > 0.00001:
+        return False
+    total = frappe.utils.flt(invoice.grand_total)
+    if total <= 0 or frappe.utils.flt(invoice.rounded_total or total) != total or frappe.utils.flt(invoice.net_total) != total:
+        return False
+    native = 0
+    base = 0
+    for item in invoice.items:
+        value = frappe.utils.flt(item.net_amount)
+        amount = frappe.utils.flt(item.base_net_amount, 2)
+        if amount != frappe.utils.flt(value * conversion, 2):
+            return False
+        native = native + value
+        base = base + amount
+    base = frappe.utils.flt(base, 2)
+    return (frappe.utils.flt(native) == total and base == frappe.utils.flt(invoice.base_grand_total, 2)
+        and base == frappe.utils.flt(invoice.base_net_total, 2)
+        and base == frappe.utils.flt(invoice.base_rounded_total or invoice.base_grand_total, 2)
+        and base == frappe.utils.flt(total * conversion, 2) and base == frappe.utils.flt(total / rate, 2))
+
+
+def profile_khr_projection(invoice, prior_invoices, candidate, rate):
+    # ERPNext merges payment rows by mode/account. Do not accept a tender
+    # that would make the resulting company-currency ledger inconsistent.
+    conversion = frappe.utils.flt(invoice.conversion_rate)
+    grouped = {}
+    mode_accounts = {}
+    dimensions = ["cost_center", "project"]
+    for dimension in frappe.get_all("Accounting Dimension", filters={"disabled": 0}, fields=["fieldname"]):
+        if dimension.fieldname not in dimensions:
+            dimensions.append(dimension.fieldname)
+    total_native = 0
+    total_base = 0
+    for source in list(prior_invoices) + [invoice]:
+        if (not profile_khr_invoice_supported(source, rate)
+                or frappe.utils.flt(source.conversion_rate) != conversion
+                or source.get("company") != invoice.get("company")
+                or any(source.get(field) != invoice.get(field) for field in dimensions)
+                or (source.get("debit_to") and invoice.get("debit_to") and source.get("debit_to") != invoice.get("debit_to"))):
+            return False
+        rows = candidate if source is invoice else [{"mode": p.mode_of_payment, "account": p.account,
+            "native": frappe.utils.flt(p.amount), "base": frappe.utils.flt(p.base_amount, 2)} for p in source.payments if p.amount or p.base_amount]
+        native = 0
+        base = 0
+        for row in rows:
+            if (not row["account"] or row["native"] <= 0 or row["base"] != frappe.utils.flt(row["native"] * conversion, 2)):
+                return False
+            if row["mode"] in mode_accounts and mode_accounts[row["mode"]] != row["account"]:
+                return False
+            mode_accounts[row["mode"]] = row["account"]
+            key = row["mode"] + "|" + row["account"]
+            if key not in grouped:
+                grouped[key] = {"native": 0, "base": 0}
+            grouped[key]["native"] = grouped[key]["native"] + row["native"]
+            grouped[key]["base"] = grouped[key]["base"] + row["base"]
+            native = native + row["native"]
+            base = base + row["base"]
+        if (frappe.utils.flt(native) != frappe.utils.flt(source.grand_total)
+                or frappe.utils.flt(base, 2) != frappe.utils.flt(source.base_grand_total, 2)):
+            return False
+        total_native = total_native + native
+        total_base = total_base + base
+    for key in grouped:
+        row = grouped[key]
+        if frappe.utils.flt(row["native"] * conversion, 2) != frappe.utils.flt(row["base"], 2):
+            return False
+    return frappe.utils.flt(total_native * conversion, 2) == frappe.utils.flt(total_base, 2)
+
+
+def profile_khr_projection_deployed():
+    for method in ("bcn_pos_complete_payment", "bcn_pos_sync_offline_sales", "bcn_pos_shift"):
+        source = frappe.db.get_value("Server Script", {"api_method": method, "disabled": 0}, "script")
+        if not source or "BCN profile KHR projection v1" not in source:
+            return False
+    source = frappe.db.get_value("Server Script", "BCN POS Clearing Invoice Submit Guard", ["disabled", "script"], as_dict=True)
+    return bool(source and not source.disabled and "BCN profile KHR projection v1" in source.script)
+
 
 def profile_khr_payment_rows_eligible(invoice, rate):
     rows = [p for p in invoice.payments if p.amount]
@@ -618,18 +708,27 @@ else:
         info["reason"] = ""
     mixed_accounts = None
     profile_modes = {}
-    if not base_rounding_difference and mixed_khr_eligible(invoice, rate):
-        compatible_group = True
-        if currency == "KHR":
-            for prior in frappe.get_list("POS Invoice", filters={"owner": user, "pos_profile": profile.name, "docstatus": 1,
-                    "consolidated_invoice": ["is", "not set"], "customer": customer.name}, fields=["name"], limit_page_length=0):
-                prior_invoice = frappe.get_doc("POS Invoice", prior.name)
-                if (prior_invoice.currency != currency or prior_invoice.is_return or not mixed_khr_eligible(prior_invoice, rate)
-                        or frappe.utils.flt(prior_invoice.conversion_rate) != conversion or not profile_khr_payment_rows_eligible(prior_invoice, rate)):
-                    compatible_group = False
-        if compatible_group:
-            mixed_accounts = mixed_cash_config(profile, opening, invoice, mode_details)
-            profile_modes = profile_split_config(profile, opening, invoice, mode_details, True)
+    prior_khr = []
+    if currency == "KHR":
+        for prior in frappe.get_list("POS Invoice", filters={"owner": user, "pos_profile": profile.name, "docstatus": 1,
+                "consolidated_invoice": ["is", "not set"], "customer": customer.name}, fields=["name"], limit_page_length=0):
+            prior_khr.append(frappe.get_doc("POS Invoice", prior.name))
+    legacy_compatible = not base_rounding_difference and mixed_khr_eligible(invoice, rate)
+    for prior_invoice in prior_khr:
+        if (prior_invoice.currency != currency or prior_invoice.is_return or not mixed_khr_eligible(prior_invoice, rate)
+                or frappe.utils.flt(prior_invoice.conversion_rate) != conversion or not profile_khr_payment_rows_eligible(prior_invoice, rate)):
+            legacy_compatible = False
+    projection_ready = currency == "KHR" and profile_khr_projection_deployed()
+    profile_compatible = legacy_compatible
+    if projection_ready:
+        profile_compatible = not base_rounding_difference and profile_khr_invoice_supported(invoice, rate)
+        for prior_invoice in prior_khr:
+            if not profile_khr_invoice_supported(prior_invoice, rate) or frappe.utils.flt(prior_invoice.conversion_rate) != conversion:
+                profile_compatible = False
+    if legacy_compatible:
+        mixed_accounts = mixed_cash_config(profile, opening, invoice, mode_details)
+    if profile_compatible:
+        profile_modes = profile_split_config(profile, opening, invoice, mode_details, True)
     if not modes:
         frappe.throw("No payment methods configured in POS Profile")
 
@@ -776,6 +875,7 @@ else:
         for fieldname in ("custom_bcn_tender_details", "custom_bcn_change_currency", "custom_bcn_change_amount", "custom_bcn_payment_exchange_rate"):
             if not frappe.get_meta("POS Invoice").get_field(fieldname):
                 frappe.throw("Missing POS Invoice field: " + fieldname)
+        needs_projection = currency == "KHR" and dynamic and projection_ready
         for old in frappe.get_list("POS Invoice", filters={"owner": user, "pos_profile": profile.name, "docstatus": 1,
                 "consolidated_invoice": ["is", "not set"], "customer": customer.name},
                 fields=["name", "currency", "conversion_rate", "custom_bcn_tender_details"], limit_page_length=0):
@@ -784,7 +884,9 @@ else:
             if old.custom_bcn_tender_details and json.loads(old.custom_bcn_tender_details).get("strategy") == "bcn_clearing_v1":
                 frappe.throw("Close legacy clearing shift first")
             old_details = json.loads(old.custom_bcn_tender_details or "{}")
-            if currency == "KHR" and (dynamic or mixed or old_details.get("strategy") in ("bcn_mixed_currency_v1", "bcn_profile_direct_v2")):
+            if currency == "KHR" and old_details.get("profile_split_version") == 2 and projection_ready:
+                needs_projection = True
+            if currency == "KHR" and not (projection_ready and (dynamic or old_details.get("profile_split_version") == 2)) and (dynamic or mixed or old_details.get("strategy") in ("bcn_mixed_currency_v1", "bcn_profile_direct_v2")):
                 old_invoice = frappe.get_doc("POS Invoice", old.name)
                 if (not mixed_khr_eligible(old_invoice, rate) or not mixed_khr_eligible(invoice, rate)
                         or old_invoice.is_return or not profile_khr_payment_rows_eligible(old_invoice, rate)):
@@ -800,6 +902,16 @@ else:
                     expected_rows[m] = {"account": info["account"], "type": info["type"], "amount": split["net"][m]}
         else:
             expected_rows[mode] = {"account": account_name, "type": payment_type, "amount": total}
+        if needs_projection:
+            candidate = [{"mode": m, "account": expected_rows[m]["account"], "native": expected_rows[m]["amount"],
+                "base": frappe.utils.flt(expected_rows[m]["amount"] * conversion, 2)} for m in expected_rows]
+            if not profile_khr_projection(invoice, prior_khr, candidate, rate):
+                frappe.throw("This KHR split would cause a shift consolidation rounding difference. Change tender amounts or close the shift first.")
+        elif currency == "KHR" and dynamic and not mixed:
+            for m in expected_rows:
+                amount = expected_rows[m]["amount"]
+                if abs(frappe.utils.flt(amount / rate, 2) * rate - amount) > 0.000001:
+                    frappe.throw("Update all KHR split server scripts before non-exact tender.")
         for m in expected_rows:
             info = expected_rows[m]
             invoice.append("payments", {"mode_of_payment": m, "account": info["account"], "type": info["type"], "amount": info["amount"]})

@@ -170,9 +170,6 @@ class ProfileSplitTender {
       final unit = modes[entry.key]['currency'].toString();
       final converted = unit == 'USD' ? entry.value : MixedCashTender.ratio(entry.value, rate);
       final rounded = MixedCashTender.round(converted, 'USD');
-      if (currency == 'KHR' && !cross && rounded * rate != entry.value) {
-        throw const FormatException('KHR split amounts must convert to exact USD cents.');
-      }
       base += rounded;
       actual += unit == currency ? entry.value :
           currency == 'KHR' ? entry.value * rate : MixedCashTender.ratio(entry.value, rate);

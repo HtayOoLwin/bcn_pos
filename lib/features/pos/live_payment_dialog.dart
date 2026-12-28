@@ -369,9 +369,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                   label: Text(_profileAvailable ? 'Split Payment' : 'Split USD / KHR'), selected: _split,
                   onSelected: (_) => _selectSplit())),
               ],
-              if (!_mixedAvailable && _inputs.containsKey(MixedCashTender.usdMode) &&
-                  _inputs.containsKey(MixedCashTender.khrMode))
-                for (final mode in [MixedCashTender.usdMode, MixedCashTender.khrMode])
+              for (final mode in _inputs.keys)
                   if (!_enabled(mode))
                     Padding(padding: const EdgeInsets.only(top: 4),
                       child: Text('$mode: ${_reason(mode)}',
