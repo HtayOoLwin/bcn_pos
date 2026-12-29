@@ -330,7 +330,7 @@ class ProfileSplitSettlementTest(unittest.TestCase):
             result = settle({"USD till": 0.5, "KHQR": 2650}, self.modes(), "KHR", 4700, 4100, "", 0, 1.15)
             self.assertTrue(result["cross"])
 
-    def test_v21_mixed_khr_plan_preserves_clearing_and_native_cash(self):
+    def test_v22_mixed_khr_plan_preserves_clearing_and_native_cash(self):
         # A previously submitted clearing sale and the failed 3100 KHR cash
         # sale each have 0.76 base. Final merged base 1.51 leaves clearing
         # at 0.76 and the cash row at 0.75; native 3100 is unchanged.
@@ -362,8 +362,8 @@ class ProfileSplitSettlementTest(unittest.TestCase):
         }
         def get_value(doctype, lookup, fields, **kwargs):
             if isinstance(lookup, dict):
-                return "BCN mixed KHR cash rounding v2.1"
-            return Row(disabled=0, script="BCN mixed KHR cash rounding v2.1",
+                return "BCN mixed KHR cash rounding v2.2"
+            return Row(disabled=0, script="BCN mixed KHR cash rounding v2.2",
                 script_type="DocType Event", doctype_event="Before Submit",
                 reference_doctype="Sales Invoice" if lookup=="BCN KHR Consolidated Rounding" else "POS Invoice")
         def sale(name, mode, account_name, kind, submitted=False, native=3100, base=0.76):
@@ -380,6 +380,20 @@ class ProfileSplitSettlementTest(unittest.TestCase):
         mixed = sale("MIX","BCN POS Clearing","Clearing","General",True)
         current = sale("CASH","Cash KHR","Cash","Cash")
         candidate = [{"mode":"Cash KHR","account":"Cash","type":"Cash","native":3100,"base":0.76}]
+        # Actual reported prior invoice totals: three native 3100 KHR cash
+        # sales plus clearing sales of 21900 and 4700. Add failed 3100 sale.
+        actual_prior = [sale("ACC-PSINV-2026-"+i, "Cash KHR", "Cash", "Cash", True)
+                        for i in ("17759", "17760", "17761")]
+        for suffix, native, base in (("17757", 21900, 5.34), ("17755", 4700, 1.15)):
+            source = sale("ACC-PSINV-2026-"+suffix, "BCN POS Clearing", "Clearing", "General", True, native, base)
+            detail = json.loads(source.custom_bcn_tender_details)
+            detail["journal_entry"] = "JE-"+suffix
+            detail["request_id"] = suffix
+            source.custom_bcn_tender_details = json.dumps(detail)
+            docs[("Journal Entry", "JE-"+suffix)] = Row(company="SDS", docstatus=1,
+                user_remark="BCN POS Mixed Cash: "+source.name+" / "+suffix,
+                accounts=[Row(account="Clearing", debit=0, credit=base, credit_in_account_currency=base)])
+            actual_prior.append(source)
         for script in (*SCRIPTS, "bcn_pos_clearing_invoice_submit_guard.py", "bcn_pos_shift.py", "bcn_khr_consolidated_rounding.py"):
             with self.subTest(script=script):
                 project = function(script, "profile_khr_mixed_rounding_plan")
@@ -398,6 +412,23 @@ class ProfileSplitSettlementTest(unittest.TestCase):
                 self.assertEqual(plan["base_payable"], 1.51)
                 self.assertEqual(plan["difference_base"], -0.01)
                 self.assertEqual(plan["base_rounding_adjustment"], -0.01)
+                actual = project(current, actual_prior, candidate, 4100, "OPEN", supported, diagnostic)
+                self.assertIsNotNone(actual, diagnostic)
+                self.assertEqual(actual["source_count"], 6)
+                self.assertEqual(actual["native_total"], 39000)
+                self.assertEqual(actual["cash_native"], 12400)
+                self.assertEqual(actual["cash_base"], 3.04)
+                self.assertEqual(actual["clearing_base"], 6.49)
+                self.assertEqual(actual["final_cash_base"], 3.02)
+                self.assertEqual(actual["base_item_total"], 9.53)
+                self.assertEqual(actual["base_payable"], 9.51)
+                self.assertEqual(actual["difference_base"], -0.02)
+                self.assertEqual(actual["base_rounding_adjustment"], -0.02)
+                self.assertGreaterEqual(actual["verified_rounding_bound"], 0.02)
+                # Invalid original cash base is not rounding and cannot pass.
+                actual_prior[0].payments[0].base_amount = 0.77
+                self.assertIsNone(project(current, actual_prior, candidate, 4100, "OPEN", supported))
+                actual_prior[0].payments[0].base_amount = 0.76
                 # Submitted candidate must be equally eligible at closing.
                 current.docstatus = 1
                 self.assertEqual(project(current, [mixed], candidate, 4100, "OPEN", supported), plan)
@@ -455,6 +486,39 @@ class ProfileSplitSettlementTest(unittest.TestCase):
         self.assertEqual(merged.base_net_total, 1.52)
         self.assertEqual(merged.base_rounded_total, 1.51)
         self.assertEqual(merged.base_rounding_adjustment, -0.01)
+        self.assertEqual(merged.outstanding_amount, 0)
+
+        # Run the real hook against the exact six-sale group as well.
+        merged_items = []
+        for src in [*actual_prior, current]:
+            docs[("POS Invoice", src.name)] = src
+            src.outstanding_amount = 0
+            original = src.items[0]
+            original.name = src.name + "-ROW"
+            original.item_code = "SD-0001"
+            original.uom = "Nos"
+            original.warehouse = "Store"
+            original.qty = 1
+            original.stock_qty = 1
+            original.conversion_factor = 1
+            merged_items.append(Row(**vars(original), pos_invoice=src.name, pos_invoice_item=original.name))
+        merged.grand_total = merged.net_total = merged.rounded_total = merged.paid_amount = 39000
+        merged.base_grand_total = merged.base_net_total = merged.base_rounded_total = 9.53
+        merged.base_paid_amount = 9.51
+        merged.base_rounding_adjustment = 0
+        merged.remarks = ""
+        merged.items = merged_items
+        merged.payments = [
+            Row(mode_of_payment="Cash KHR", account="Cash", type="Cash", amount=12400, base_amount=3.02),
+            Row(mode_of_payment="BCN POS Clearing", account="Clearing", type="General", amount=26600, base_amount=6.49)]
+        exec(compile(code, "hook", "exec"), {"frappe": frappe, "json": json}, {"doc": merged})
+        self.assertEqual(merged.payments[0].base_amount, 3.02)
+        self.assertEqual(merged.payments[0].amount, 12400)
+        self.assertEqual(merged.payments[1].base_amount, 6.49)
+        self.assertEqual(merged.base_paid_amount, 9.51)
+        self.assertEqual(merged.base_net_total, 9.53)
+        self.assertEqual(merged.base_rounded_total, 9.51)
+        self.assertEqual(merged.base_rounding_adjustment, -0.02)
         self.assertEqual(merged.outstanding_amount, 0)
 
     def test_native_khr_cash_projection_fallback(self):

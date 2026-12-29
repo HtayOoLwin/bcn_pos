@@ -69,7 +69,7 @@ def profile_khr_cash_rounding_ready(invoice, candidate):
         and center and center.company == invoice.company and not center.is_group)
 
 
-# BCN mixed KHR cash rounding v2.1
+# BCN mixed KHR cash rounding v2.2
 def profile_khr_mixed_rounding_plan(invoice, prior_invoices, candidate, rate, opening_name, invoice_supported, diagnostic=None):
     # Narrow lane: full single-mode sales, Cash KHR plus USD clearing.
     # Preserve clearing and its paired journals exactly; the only adjustment
@@ -80,7 +80,7 @@ def profile_khr_mixed_rounding_plan(invoice, prior_invoices, candidate, rate, op
         return None
     for method in ("bcn_pos_complete_payment", "bcn_pos_sync_offline_sales", "bcn_pos_shift"):
         installed = frappe.db.get_value("Server Script", {"api_method": method, "disabled": 0}, "script")
-        if not installed or "BCN mixed KHR cash rounding v2.1" not in installed:
+        if not installed or "BCN mixed KHR cash rounding v2.2" not in installed:
             if diagnostic is not None:
                 diagnostic["reason"] = "API revision missing: " + method + ""
             return None
@@ -89,7 +89,7 @@ def profile_khr_mixed_rounding_plan(invoice, prior_invoices, candidate, rate, op
         expected_doctype = "Sales Invoice" if name == "BCN KHR Consolidated Rounding" else "POS Invoice"
         if (not installed or installed.disabled or installed.script_type != "DocType Event"
                 or installed.reference_doctype != expected_doctype or installed.doctype_event != "Before Submit"
-                or "BCN mixed KHR cash rounding v2.1" not in (installed.script or "")):
+                or "BCN mixed KHR cash rounding v2.2" not in (installed.script or "")):
             if diagnostic is not None:
                 diagnostic["reason"] = "event revision missing: " + name + ""
             return None
@@ -164,6 +164,9 @@ def profile_khr_mixed_rounding_plan(invoice, prior_invoices, candidate, rate, op
         if dimension.fieldname not in dims:
             dims.append(dimension.fieldname)
     groups = {"Cash KHR": {"native": 0, "base": 0}, "BCN POS Clearing": {"native": 0, "base": 0}}
+    source_rounding_signed = 0
+    source_rounding_abs = 0
+    source_count = 0
     for source in list(prior_invoices) + [invoice]:
         if (not invoice_supported(source, rate) or source.company != invoice.company
                 or source.customer != invoice.customer or source.pos_profile != invoice.pos_profile
@@ -226,6 +229,18 @@ def profile_khr_mixed_rounding_plan(invoice, prior_invoices, candidate, rate, op
                     if diagnostic is not None:
                         diagnostic["reason"] = "source clearing journal amount differs"
                     return None
+        # Each accepted source has already been verified against its own
+        # rounded company-currency conversion and full native payment.
+        # Accumulate the actual sub-cent conversion errors, not a fixed
+        # per-shift allowance. Nothing may be allocated to clearing.
+        source_error = row["base"] - row["native"] * conversion
+        if abs(source_error) > 0.005000001:
+            if diagnostic is not None:
+                diagnostic["reason"] = "source rounding exceeds half a USD cent: " + (source.get("name") or "draft")
+            return None
+        source_rounding_signed = source_rounding_signed + source_error
+        source_rounding_abs = source_rounding_abs + abs(source_error)
+        source_count = source_count + 1
         groups[mode]["native"] = groups[mode]["native"] + row["native"]
         groups[mode]["base"] = groups[mode]["base"] + row["base"]
     cash = groups["Cash KHR"]
@@ -247,15 +262,36 @@ def profile_khr_mixed_rounding_plan(invoice, prior_invoices, candidate, rate, op
     item_base = frappe.utils.flt(cash_base + clearing_base, 2)
     delta = frappe.utils.flt(final_cash - cash_base, 2)
     adjustment = frappe.utils.flt(target - item_base, 2)
-    if (not delta or abs(delta) > 0.01 or abs(adjustment) > 0.01 or final_cash <= 0
-            or abs(frappe.utils.flt(final_cash - standard_cash, 2)) > 0.01):
+    # The combined target has its own half-cent conversion error. Prove
+    # that the entire base difference is exactly explained by verified
+    # source rounding plus the final conversion. The final Cash KHR row
+    # may differ from its normal aggregate conversion by at most one cent.
+    target_error = target - native_total * conversion
+    proven_bound = source_rounding_abs + abs(target_error)
+    standard_cash_difference = frappe.utils.flt(final_cash - standard_cash, 2)
+    if (final_cash <= 0 or abs(target_error) > 0.005000001
+            or delta != adjustment
+            or adjustment != frappe.utils.flt(target_error - source_rounding_signed, 2)
+            or abs(adjustment) > proven_bound + 0.000001
+            or abs(standard_cash_difference) > 0.01):
         if diagnostic is not None:
-            diagnostic["reason"] = "cash rounding exceeds verified one-cent limit"
+            diagnostic["reason"] = ("cash rounding does not reconcile to verified source conversions"
+                + "; source_count=" + str(source_count) + "; recorded_base=" + str(item_base)
+                + "; target_base=" + str(target) + "; difference=" + str(adjustment)
+                + "; verified_bound=" + str(frappe.utils.flt(proven_bound, 8))
+                + "; cash_vs_standard=" + str(standard_cash_difference))
+        return None
+    if not delta and not standard_cash_difference:
+        if diagnostic is not None:
+            diagnostic["reason"] = "no mixed KHR rounding difference to adjust"
         return None
     return {"cash_account": cash_name, "clearing_account": clearing_name, "cash_native": cash["native"],
         "clearing_native": clearing["native"], "cash_base": cash_base, "clearing_base": clearing_base,
         "standard_cash_base": standard_cash, "final_cash_base": final_cash, "native_total": native_total,
-        "base_item_total": item_base, "base_payable": target, "difference_base": delta, "base_rounding_adjustment": adjustment}
+        "base_item_total": item_base, "base_payable": target, "difference_base": delta, "base_rounding_adjustment": adjustment,
+        "source_count": source_count, "source_rounding_signed": frappe.utils.flt(source_rounding_signed, 8),
+        "source_rounding_abs": frappe.utils.flt(source_rounding_abs, 8), "target_rounding_error": frappe.utils.flt(target_error, 8),
+        "verified_rounding_bound": frappe.utils.flt(proven_bound, 8), "cash_vs_standard": standard_cash_difference}
 
 def profile_khr_projection(invoice, prior_invoices, candidate, rate, invoice_supported, allow_native_cash_rounding=False):
     # ERPNext merges payment rows by mode/account. Do not accept a tender

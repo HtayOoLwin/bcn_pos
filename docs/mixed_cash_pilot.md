@@ -134,7 +134,7 @@ native amount and the signed KHR rounding difference in tender metadata;
 closing reconciles the actual signed split_net. Test both currencies and
 the closing GL in a test site before rollout.
 
-## Mixed KHR consolidation fallback v2.1
+## Mixed KHR consolidation fallback v2.2
 
 Install the matching versions of the following five Server Scripts together:
 - `bcn_pos_complete_payment`
@@ -143,26 +143,31 @@ Install the matching versions of the following five Server Scripts together:
 - BCN POS Clearing Invoice Submit Guard (POS Invoice / Before Submit)
 - BCN KHR Consolidated Rounding (Sales Invoice / Before Submit)
 
-The fifth script includes the existing native-cash v1 logic and v2.1 mixed
-cash/clearing handling supplied by the user. Do not downgrade it to v1.
-The v2.1 proof must be deployed on all five scripts. It is separate from
-the optional customer-facing rounded-change policy.
+The fifth script includes the existing native-cash v1 logic and v2.2 mixed
+cash/clearing handling. Do not downgrade it. The v2.2 proof must be deployed
+on all five scripts. It is separate from the customer-facing rounded-change policy.
 
 A single fully paid native KHR cash sale may follow already-submitted
 clearing sales for the same customer, user, company, opening, currency,
-exchange rate, receivable and accounting dimensions. The standard
-projection is tried first. If it fails, the narrow v2.1 plan may accept
-a verified one-cent adjustment to the **consolidated Cash KHR base row**
-only. The original POS Invoice, native cash, customer amount, clearing
-base and submitted clearing journals do not change. The closing summary
-uses the same proof and the Sales Invoice hook independently verifies
-source rows before applying the base-only rounding. The linked Company
-USD Round Off Account and Cost Center must be valid. All other mismatch
-cases remain blocked and return a more specific diagnostic.
+exchange rate, receivable and accounting dimensions. The standard projection
+is tried first. If it fails, v2.2 proves the cumulative base difference
+from each source invoice's independently checked half-cent conversion error
+and the final aggregate conversion error. The final Cash KHR base row may
+still differ from its normal aggregate conversion by no more than one cent.
+The original invoices, native cash, customer amount, clearing base and
+submitted clearing journals do not change. The closing summary uses the
+same proof and the Sales Invoice hook independently verifies source rows
+before applying the base-only rounding. The linked Company USD Round Off
+Account and Cost Center must be valid. Other unsupported cases remain blocked.
+The pure-native-cash v1 rounding lane is not changed by v2.2.
 
-Example: a clearing invoice for KHR 3100 and a native Cash KHR sale for
-KHR 3100 each record USD 0.76; merged payable USD 1.51, clearing remains
-USD 0.76, final Cash KHR base USD 0.75, native cash remains KHR 3100.
+Regression case: three KHR 3100 cash invoices, clearing invoices of KHR
+21900 and 4700, followed by another KHR 3100 cash invoice.
+Native cash 12400 KHR, clearing native 26600 KHR, original base 9.53 USD,
+merged base 9.51 USD. Clearing remains 6.49 USD and final cash base is
+3.02 USD, with a verified -0.02 USD cumulative adjustment. Do not increase
+the customer-facing rounded change limit to address this separate issue.
+
 Never delete a failed offline sale or alter its UUID, tender, historical
 date, or opening reference. After script deployment retry the original
 outbox entry. Actual ERPNext posting/GL and closing must be checked on
