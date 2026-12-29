@@ -243,7 +243,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
 
   Widget _changeChoice({
     required String mode, required bool selected,
-    required Decimal? amount, required VoidCallback onSelected,
+    required Decimal? amount, Decimal? roundingKhr, required VoidCallback onSelected,
   }) {
     return Tooltip(
       message: amount == null ? 'This method cannot return the required change.' : mode,
@@ -269,6 +269,9 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
           const SizedBox(height: 3),
           Text(amount == null ? 'Unavailable' : _money(amount, _currency(mode)),
             textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+          if (roundingKhr != null && roundingKhr > Decimal.zero)
+            Text('Extra change +${_money(roundingKhr, 'KHR')}',
+              textAlign: TextAlign.center, style: const TextStyle(fontSize: 11)),
         ]),
       ),
     );
@@ -372,6 +375,20 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
     final drawerEnabled = !widget.offline && profileTenders &&
         change != null && change > Decimal.zero && confirmedTenders.keys.every((mode) =>
           _cash(mode) && widget.modeDetails[mode]['drawer_change'] == true);
+    Decimal roundingLimit(String mode) {
+      if (!drawerEnabled) return Decimal.zero;
+      var limit = Decimal.fromInt(100);
+      for (final method in {...confirmedTenders.keys, mode}) {
+        final value = widget.modeDetails[method]?['change_rounding_max_khr'];
+        if (widget.modeDetails[method]?['rounded_change'] != true ||
+            value is! num || value <= 0 || value > 100 || value != value.round()) {
+          return Decimal.zero;
+        }
+        final nativeLimit = MixedCashTender.n(value);
+        if (nativeLimit < limit) limit = nativeLimit;
+      }
+      return limit;
+    }
     final cashModes = drawerEnabled
         ? _profileModes.where((mode) => _cash(mode) &&
             widget.modeDetails[mode]['drawer_change'] == true).toList()
@@ -395,7 +412,8 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
         if (widget.exchange == null) throw const FormatException('Exchange rate unavailable.');
         nativeChange = ProfileSplitTender.calculate(confirmedTenders, selected, widget.currency, payable,
             widget.exchange!.usdToKhr, changeMode, allowDrawerChange: drawerEnabled,
-            allowRoundedChange: drawerEnabled && selected.keys.every((mode) => widget.modeDetails[mode]['rounded_change'] == true));
+            allowRoundedChange: roundingLimit(changeMode) > Decimal.zero,
+            maxRoundingKhr: roundingLimit(changeMode));
       } on FormatException catch (error) { mixedError = error.message.toString(); }
     } else if (mixed) {
       nativeChange = null;
@@ -429,13 +447,28 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
               changeMode: drawerEnabled ? mode : null),
             widget.currency, payable, exchange.usdToKhr, mode,
             allowDrawerChange: drawerEnabled,
-            allowRoundedChange: drawerEnabled && {...changeTenders.keys, mode}.every((m) => widget.modeDetails[m]['rounded_change'] == true));
+            allowRoundedChange: roundingLimit(mode) > Decimal.zero, maxRoundingKhr: roundingLimit(mode));
         }
         return MixedCashTender.calculate(changeTenders, widget.currency, payable,
           exchange.usdToKhr, _currency(mode));
       } on FormatException {
         return null;
       }
+    }
+
+    Decimal? roundingForMode(String mode, Decimal? amount) {
+      final exchange = widget.exchange;
+      if (amount == null || exchange == null || roundingLimit(mode) <= Decimal.zero) return null;
+      final rate = exchange.usdToKhr;
+      var receivedKhr = Decimal.zero;
+      for (final entry in confirmedTenders.entries) {
+        final value = MixedCashTender.n(entry.value);
+        receivedKhr += _currency(entry.key) == 'USD' ? value * rate : value;
+      }
+      final dueKhr = widget.currency == 'USD' ? payable * rate : payable;
+      final returnedKhr = _currency(mode) == 'USD' ? amount * rate : amount;
+      final difference = returnedKhr - (receivedKhr - dueKhr);
+      return difference > Decimal.zero ? difference : null;
     }
 
     void complete() {
@@ -718,6 +751,7 @@ class _LivePaymentDialogState extends State<LivePaymentDialog> {
                               mode: mode,
                               selected: dynamicPayment || drawerEnabled ? mode == changeMode : _currency(mode) == changeUnit,
                               amount: changeForMode(mode),
+                              roundingKhr: roundingForMode(mode, changeForMode(mode)),
                               onSelected: () => setState(() {
                                 if (dynamicPayment || drawerEnabled) {
                                   _changeMode = mode;

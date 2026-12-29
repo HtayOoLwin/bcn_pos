@@ -1,3 +1,4 @@
+# BCN profile rounded change policy v1
 # BCN native KHR cash projection fallback v1
 # BCN base-neutral rounded change v1
 # Rounded change is base-neutral; reconcile actual signed split_net, never theoretical change.

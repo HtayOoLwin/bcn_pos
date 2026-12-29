@@ -143,7 +143,7 @@ class ProfileSplitTender {
   static bool manual(Map modes) => modes.values.any((m) => m['type'] != 'Cash');
 
   static Decimal calculate(Map tenders, Map modes, String currency, Decimal total,
-      Decimal rate, String changeMode, {bool allowDrawerChange = false, bool allowRoundedChange = false}) {
+      Decimal rate, String changeMode, {bool allowDrawerChange = false, bool allowRoundedChange = false, Decimal? maxRoundingKhr}) {
     if (tenders.isEmpty || currency != 'USD' && currency != 'KHR' ||
         rate <= Decimal.zero || total <= Decimal.zero ||
         tenders.keys.any((mode) => !modes.containsKey(mode))) {
@@ -183,9 +183,10 @@ class ProfileSplitTender {
       final difference = excess - (unit == 'USD' ? change * rate : change);
       final halfQuantum = unit == 'USD' ? MixedCashTender.ratio(rate, Decimal.fromInt(200)) : MixedCashTender.half;
       rounded = change > Decimal.zero && difference != Decimal.zero &&
-          difference > -halfQuantum && difference < halfQuantum && allowDrawerChange &&
+          difference > -halfQuantum && difference < Decimal.zero &&
+          -difference <= (maxRoundingKhr ?? Decimal.fromInt(20)) && allowDrawerChange &&
           allowRoundedChange && tenders.keys.every((mode) => modes[mode]['type'] == 'Cash');
-      if (change > receivedInMode && !rounded &&
+      if (allowDrawerChange && !rounded &&
           (unit == 'USD' ? change * rate : change) != excess) {
         throw const FormatException('Change denomination cannot return the exact amount; choose another cash currency.');
       }

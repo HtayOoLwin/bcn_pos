@@ -108,3 +108,28 @@ cash is rejected. Existing KHR consolidation guards still apply.
 Online only: cached offline quotes do not offer the new drawer payout
 until offline reservation and reconciliation are implemented. Test actual
 ERPNext journal posting and close-shift GL before enabling in production.
+
+
+## POS Profile rounded change policy (optional, online only)
+
+Add the following Custom Fields to **POS Profile**:
+
+| Label | Fieldname | Type | Default |
+| --- | --- | --- | --- |
+| Allow Rounded Currency Change | custom_bcn_allow_rounded_change | Check | 0 |
+| Max Change Rounding (KHR) | custom_bcn_max_change_rounding_khr | Int | 20 |
+
+Exact change is the default. Enable the checkbox and set a maximum of 1–100
+KHR extra change per transaction. Invalid or absent configuration disables
+rounded change. Deploy the four updated APIs and the Clearing Invoice Submit
+and Closing Guards, all containing the BCN profile rounded change policy v1
+marker, then restart the updated Flutter app. Offline checkout remains exact.
+
+Rounded change is cash-only, nearest denomination, customer-favouring, and
+base-neutral: never return less and do not introduce a write-off.
+At 4100 KHR/USD, 45,100 KHR due and USD 10 + 4,500 KHR received:
+return 400 KHR exactly, or USD 0.10 (410 KHR, 10 KHR extra) if the setting
+allows it and all ledger/shift checks pass. The invoice records the actual
+native amount and the signed KHR rounding difference in tender metadata;
+closing reconciles the actual signed split_net. Test both currencies and
+the closing GL in a test site before rollout.

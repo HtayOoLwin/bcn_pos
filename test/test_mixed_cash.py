@@ -273,6 +273,15 @@ class ProfileSplitSettlementTest(unittest.TestCase):
             # Company currency mismatch must still be rejected.
             with self.assertRaises(Rejected):
                 settle(tender, modes, "KHR", 45100, 4100, "Cash USD", 0.10, 11.01, True, True)
+            # POS Profile limit is inclusive; exact change remains available.
+            with self.assertRaises(Rejected):
+                settle(tender, modes, "KHR", 45100, 4100, "Cash USD", 0.10, 11, True, True, 9)
+            self.assertEqual(settle(tender, modes, "KHR", 45100, 4100, "Cash USD", 0.10, 11, True, True, 10)["rounding_khr"], -10)
+            self.assertEqual(settle(tender, modes, "KHR", 45100, 4100, "Cash KHR", 400, 11, True)["rounding_khr"], 0)
+            self.assertEqual(settle({"Cash KHR": 4000}, modes, "USD", 0.75, 4100, "Cash USD", 0.23, 0.75, True, True, 20)["rounding_khr"], -18)
+            # USD 0.22 would shortchange the customer by 13 KHR.
+            with self.assertRaises(Rejected):
+                settle({"Cash KHR": 3990}, modes, "USD", 0.75, 4100, "Cash USD", 0.22, 0.75, True, True, 20)
             bank_modes = dict(modes, **{"Cash KHR": {"currency": "KHR", "type": "Bank", "account": "KHR"}})
             with self.assertRaises(Rejected):
                 settle(tender, bank_modes, "KHR", 45100, 4100, "Cash USD", 0.10, 11, True, True)

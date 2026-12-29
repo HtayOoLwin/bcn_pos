@@ -1,3 +1,4 @@
+# BCN profile rounded change policy v1
 # BCN base-neutral rounded change v1
 # BCN drawer change v1
 # BCN profile KHR projection v1
@@ -226,6 +227,13 @@ if details.get("profile_split_version") == 2:
             expected[mode] = {"account": info["account"], "currency": unit, "amount": value, "type": info["type"]}
     rounded = details.get("rounded_change_version") == 1
     if rounded:
+        if (not doc.pos_profile or not frappe.get_meta("POS Profile").get_field("custom_bcn_allow_rounded_change")
+                or not frappe.get_meta("POS Profile").get_field("custom_bcn_max_change_rounding_khr")
+                or not profile.get("custom_bcn_allow_rounded_change")):
+            frappe.throw("Rounded currency change is disabled")
+        limit = frappe.utils.flt(profile.get("custom_bcn_max_change_rounding_khr"))
+        if not (0 < limit <= 100 and limit == int(limit)):
+            frappe.throw("Invalid maximum rounded currency change")
         if not cross or not change or opening.get("custom_bcn_cash_snapshot"):
             frappe.throw("Rounded change requires cross-currency cash settlement")
         received_khr = 0
@@ -237,7 +245,7 @@ if details.get("profile_split_version") == 2:
         unit = modes[change_mode]["currency"]
         quantum = rate / 100 if unit == "USD" else 1
         difference = received_khr - due_khr - change * (rate if unit == "USD" else 1)
-        if (received_khr < due_khr or abs(difference) <= 0.000001 or abs(difference) >= quantum / 2
+        if (received_khr < due_khr or difference >= -0.000001 or -difference > limit or abs(difference) >= quantum / 2
                 or change != frappe.utils.flt(change, 2 if unit == "USD" else 0)
                 or abs(difference - frappe.utils.flt(details.get("change_rounding_khr"))) > 0.000001):
             frappe.throw("Invalid rounded change difference")

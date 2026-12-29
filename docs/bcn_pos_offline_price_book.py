@@ -1,3 +1,4 @@
+# BCN profile rounded change policy v1
 # BCN base-neutral rounded change v1
 # BCN drawer change v1
 # API Server Script: bcn_pos_offline_price_book / Allow Guest = No
@@ -58,12 +59,15 @@ def profile_split_config(profile, opening, invoice, mode_details, allow_cross):
     if rounded_change:
         for method in ("bcn_pos_complete_payment", "bcn_pos_sync_offline_sales", "bcn_pos_shift", "bcn_pos_offline_price_book"):
             source = frappe.db.get_value("Server Script", {"api_method": method, "disabled": 0}, "script")
-            if not source or "BCN base-neutral rounded change v1" not in source:
+            if not source or "BCN profile rounded change policy v1" not in source:
                 rounded_change = False
         for name in ("BCN POS Clearing Invoice Submit Guard", "BCN POS Clearing Closing Guard"):
             guard = frappe.db.get_value("Server Script", name, ["disabled", "script"], as_dict=True)
-            if not guard or guard.disabled or "BCN base-neutral rounded change v1" not in (guard.script or ""):
+            if not guard or guard.disabled or "BCN profile rounded change policy v1" not in (guard.script or ""):
                 rounded_change = False
+    # Rounded change is online-only; keep offline quotes and replay exact.
+    rounded_change = False
+    rounding_limit = 0
     result = {}
     for mode in mode_details:
         matches = [p for p in invoice.payments if p.mode_of_payment == mode]
@@ -104,7 +108,7 @@ def profile_split_config(profile, opening, invoice, mode_details, allow_cross):
         result[mode] = {"account": p.account, "currency": a.account_currency, "type": mop.type}
         mode_details[mode].update({"enabled": True, "reason": "", "profile_split": True,
             "currency": a.account_currency, "type": mop.type, "account": p.account,
-            "profile_clearing": clearing if clearing_ok else "", "drawer_change": bool(drawer_change), "rounded_change": bool(rounded_change)})
+            "profile_clearing": clearing if clearing_ok else "", "drawer_change": bool(drawer_change), "rounded_change": bool(rounded_change), "change_rounding_max_khr": rounding_limit})
     return result
 
 

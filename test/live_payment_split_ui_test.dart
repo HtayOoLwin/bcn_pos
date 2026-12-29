@@ -25,6 +25,7 @@ Future<void> openPayment(WidgetTester tester, {
   num total = 10250,
   String currency = 'KHR',
   bool drawerChange = false,
+  int roundingLimit = 0,
   required ValueChanged<Object?> onResult,
 }) async {
   await tester.binding.setSurfaceSize(const Size(1000, 900));
@@ -40,7 +41,8 @@ Future<void> openPayment(WidgetTester tester, {
             modes: details.keys.toList(),
             exchange: LiveExchange(Decimal.fromInt(4100)),
             modeDetails: drawerChange ? {for (final entry in details.entries)
-              entry.key: {...(entry.value as Map<String, dynamic>), 'drawer_change': true}} : details,
+              entry.key: {...(entry.value as Map<String, dynamic>), 'drawer_change': true, 'rounded_change': roundingLimit > 0,
+                'change_rounding_max_khr': roundingLimit}} : details,
             previousTender: previous,
           ));
         onResult(result);
@@ -243,4 +245,36 @@ void main() {
     expect(payload['change_amount'], 0.25);
     expect(payload['change_currency'], 'USD');
   });
+
+  testWidgets('rounded USD change is available only within configured limit', (tester) async {
+    Object? result;
+    await openPayment(tester, total: 45100, drawerChange: true, roundingLimit: 20,
+      previous: {
+        'tenders': {'Cash USD': 10, 'Cash KHR': 4500},
+        'change_currency': 'KHR',
+        'change_mode': 'Cash KHR',
+      }, onResult: (v) => result = v);
+    final usd = find.byKey(const ValueKey('split-change-Cash USD'));
+    final khr = find.byKey(const ValueKey('split-change-Cash KHR'));
+    expect(find.descendant(of: khr, matching: find.text('៛400')), findsOneWidget);
+    expect(find.descendant(of: usd, matching: find.text(r'$0.10')), findsOneWidget);
+    expect(find.descendant(of: usd, matching: find.text('Extra change +៛10')), findsOneWidget);
+    await tapVisible(tester, usd);
+    await tapVisible(tester, find.byKey(const ValueKey('payment-complete')));
+    final payload = result as Map<String, dynamic>;
+    expect(payload['change_mode'], 'Cash USD');
+    expect(payload['change_amount'], 0.10);
+    expect(payload['change_currency'], 'USD');
+  });
+
+  testWidgets('rounded USD change remains disabled by default', (tester) async {
+    await openPayment(tester, total: 45100, drawerChange: true, previous: {
+      'tenders': {'Cash USD': 10, 'Cash KHR': 4500},
+      'change_currency': 'KHR',
+      'change_mode': 'Cash KHR',
+    }, onResult: (_) {});
+    final usd = find.byKey(const ValueKey('split-change-Cash USD'));
+    expect(tester.widget<OutlinedButton>(usd).onPressed, isNull);
+  });
+
 }

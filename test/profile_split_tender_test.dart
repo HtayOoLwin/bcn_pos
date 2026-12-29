@@ -36,6 +36,9 @@ void main() {
     expect(ProfileSplitTender.calculate(tender, cash, 'KHR', n('45100'),
       n('4100'), 'Cash USD', allowDrawerChange: true, allowRoundedChange: true), n('0.10'));
     expect(() => ProfileSplitTender.calculate(tender, cash, 'KHR', n('45100'),
+      n('4100'), 'Cash USD', allowDrawerChange: true, allowRoundedChange: true,
+      maxRoundingKhr: n('9')), throwsFormatException);
+    expect(() => ProfileSplitTender.calculate(tender, cash, 'KHR', n('45100'),
       n('4100'), 'Cash USD', allowDrawerChange: true), throwsFormatException);
   });
 }

@@ -1,3 +1,4 @@
+# BCN profile rounded change policy v1
 # BCN base-neutral rounded change v1
 # BCN drawer change v1
 # Server Script: API / bcn_pos_complete_payment / Allow Guest = No
@@ -57,12 +58,18 @@ def profile_split_config(profile, opening, invoice, mode_details, allow_cross):
     if rounded_change:
         for method in ("bcn_pos_complete_payment", "bcn_pos_sync_offline_sales", "bcn_pos_shift", "bcn_pos_offline_price_book"):
             source = frappe.db.get_value("Server Script", {"api_method": method, "disabled": 0}, "script")
-            if not source or "BCN base-neutral rounded change v1" not in source:
+            if not source or "BCN profile rounded change policy v1" not in source:
                 rounded_change = False
         for name in ("BCN POS Clearing Invoice Submit Guard", "BCN POS Clearing Closing Guard"):
             guard = frappe.db.get_value("Server Script", name, ["disabled", "script"], as_dict=True)
-            if not guard or guard.disabled or "BCN base-neutral rounded change v1" not in (guard.script or ""):
+            if not guard or guard.disabled or "BCN profile rounded change policy v1" not in (guard.script or ""):
                 rounded_change = False
+    rounding_limit = 0
+    if rounded_change and frappe.get_meta("POS Profile").get_field("custom_bcn_allow_rounded_change") and frappe.get_meta("POS Profile").get_field("custom_bcn_max_change_rounding_khr"):
+        limit = frappe.utils.flt(profile.get("custom_bcn_max_change_rounding_khr"))
+        if profile.get("custom_bcn_allow_rounded_change") and 0 < limit <= 100 and limit == int(limit):
+            rounding_limit = limit
+    rounded_change = bool(rounding_limit)
     result = {}
     for mode in mode_details:
         matches = [p for p in invoice.payments if p.mode_of_payment == mode]
@@ -103,11 +110,11 @@ def profile_split_config(profile, opening, invoice, mode_details, allow_cross):
         result[mode] = {"account": p.account, "currency": a.account_currency, "type": mop.type}
         mode_details[mode].update({"enabled": True, "reason": "", "profile_split": True,
             "currency": a.account_currency, "type": mop.type, "account": p.account,
-            "profile_clearing": clearing if clearing_ok else "", "drawer_change": bool(drawer_change), "rounded_change": bool(rounded_change)})
+            "profile_clearing": clearing if clearing_ok else "", "drawer_change": bool(drawer_change), "rounded_change": bool(rounded_change), "change_rounding_max_khr": rounding_limit})
     return result
 
 
-def profile_split_values(tenders, modes, currency, total, rate, change_mode, supplied_change, base_total, allow_drawer_change=False, allow_rounded_change=False):
+def profile_split_values(tenders, modes, currency, total, rate, change_mode, supplied_change, base_total, allow_drawer_change=False, allow_rounded_change=False, max_rounding_khr=20):
     if not tenders or not set(tenders.keys()).issubset(set(modes.keys())):
         frappe.throw("Invalid configured split payment modes")
     received = {}
@@ -139,13 +146,13 @@ def profile_split_values(tenders, modes, currency, total, rate, change_mode, sup
         change = frappe.utils.flt(raw, digits)
         difference = excess - (change * rate if unit == "USD" else change)
         if abs(difference) > 0.000001 and change and allow_drawer_change and allow_rounded_change and all(modes[m]["type"] == "Cash" for m in received):
-            if abs(difference) < (rate / 200 if unit == "USD" else 0.5):
+            if -max_rounding_khr <= difference < 0 and abs(difference) < (rate / 200 if unit == "USD" else 0.5):
                 rounding_khr = frappe.utils.flt(difference, 8)
         if change > received.get(change_mode, 0):
             if not allow_drawer_change or not all(modes[m]["type"] == "Cash" for m in received):
                 frappe.throw("Drawer change requires cash tenders and enabled drawer settlement")
-            if abs(difference) > 0.000001 and not rounding_khr:
-                frappe.throw("Change denomination cannot return the exact amount; choose another cash currency")
+        if allow_drawer_change and abs(difference) > 0.000001 and not rounding_khr:
+            frappe.throw("Change denomination cannot return the exact amount; choose another cash currency")
         net[change_mode] = frappe.utils.flt(received.get(change_mode, 0) - change, digits)
     if change != frappe.utils.flt(supplied_change):
         frappe.throw("Change calculation differs")
@@ -806,12 +813,14 @@ else:
                 frappe.throw("Confirm receipt of non-cash payment before submitting")
             change_mode = frappe.form_dict.get("change_mode") or ""
             rounded_change_enabled = drawer_change
+            rounding_limit = 100
             for selected_mode in selected_modes:
                 if not mode_details[selected_mode].get("rounded_change"):
                     rounded_change_enabled = False
+                rounding_limit = min(rounding_limit, mode_details[selected_mode].get("change_rounding_max_khr", 0))
             split = profile_split_values(tenders, selected_modes, currency, total, rate,
                 change_mode, frappe.form_dict.get("change_amount"), base_total, drawer_change,
-                rounded_change_enabled)
+                rounded_change_enabled, rounding_limit)
             mixed = split["cross"]
             change = split["change"]
             excess = change
