@@ -330,6 +330,133 @@ class ProfileSplitSettlementTest(unittest.TestCase):
             result = settle({"USD till": 0.5, "KHQR": 2650}, self.modes(), "KHR", 4700, 4100, "", 0, 1.15)
             self.assertTrue(result["cross"])
 
+    def test_v21_mixed_khr_plan_preserves_clearing_and_native_cash(self):
+        # A previously submitted clearing sale and the failed 3100 KHR cash
+        # sale each have 0.76 base. Final merged base 1.51 leaves clearing
+        # at 0.76 and the cash row at 0.75; native 3100 is unchanged.
+        company = Row(default_currency="USD", custom_default_pos_clearing_account="Clearing",
+                      round_off_account="Round", round_off_cost_center="CC")
+        profile = Row(company="SDS", disable_rounded_total=0)
+        opening = Row(company="SDS", pos_profile="Shop2", user="cashier",
+                      balance_details=[Row(mode_of_payment="Cash KHR", opening_amount=0)])
+        def account(unit, kind, root="Asset"):
+            return Row(company="SDS", root_type=root, account_currency=unit,
+                       account_type=kind, is_group=0, disabled=0)
+        docs = {
+            ("Company", "SDS"): company,
+            ("POS Profile", "Shop2"): profile,
+            ("POS Opening Entry", "OPEN"): opening,
+            ("Account", "Cash"): account("KHR", "Cash"),
+            ("Account", "Clearing"): account("USD", "Bank"),
+            ("Account", "Round"): account("USD", "", "Expense"),
+            ("Account", "AR"): account("USD", "Receivable"),
+            ("Cost Center", "CC"): Row(company="SDS", is_group=0),
+            ("Mode of Payment", "Cash KHR"): Row(enabled=1, type="Cash",
+                accounts=[Row(company="SDS", default_account="Cash")]),
+            ("Mode of Payment", "BCN POS Clearing"): Row(enabled=1, type="General",
+                accounts=[Row(company="SDS", default_account="Clearing")]),
+            ("Journal Entry", "JE1"): Row(company="SDS", docstatus=1,
+                user_remark="BCN POS Mixed Cash: MIX / req",
+                accounts=[Row(account="Clearing", debit=0, credit=0.76,
+                              credit_in_account_currency=0.76)]),
+        }
+        def get_value(doctype, lookup, fields, **kwargs):
+            if isinstance(lookup, dict):
+                return "BCN mixed KHR cash rounding v2.1"
+            return Row(disabled=0, script="BCN mixed KHR cash rounding v2.1",
+                script_type="DocType Event", doctype_event="Before Submit",
+                reference_doctype="Sales Invoice" if lookup=="BCN KHR Consolidated Rounding" else "POS Invoice")
+        def sale(name, mode, account_name, kind, submitted=False, native=3100, base=0.76):
+            return Row(name=name, company="SDS", currency="KHR", customer="Walk In KHR",
+                pos_profile="Shop2", owner="cashier", docstatus=1 if submitted else 0,
+                conversion_rate=0.000243902, debit_to="AR", cost_center="CC",
+                grand_total=native, rounded_total=native, net_total=native,
+                base_grand_total=base, base_rounded_total=base, base_net_total=base,
+                is_return=0, taxes=[], items=[Row(net_amount=native, base_net_amount=base)],
+                payments=[Row(mode_of_payment=mode, account=account_name, type=kind, amount=native, base_amount=base)],
+                custom_bcn_tender_details=json.dumps({"strategy":"bcn_mixed_currency_v1" if mode=="BCN POS Clearing" else "bcn_same_currency_v1",
+                    "opening_entry":"OPEN", "journal_entry":"JE1", "request_id":"req",
+                    "accounts":{"BCN POS Clearing":"Clearing"}, "base_payable":base}))
+        mixed = sale("MIX","BCN POS Clearing","Clearing","General",True)
+        current = sale("CASH","Cash KHR","Cash","Cash")
+        candidate = [{"mode":"Cash KHR","account":"Cash","type":"Cash","native":3100,"base":0.76}]
+        for script in (*SCRIPTS, "bcn_pos_clearing_invoice_submit_guard.py", "bcn_pos_shift.py", "bcn_khr_consolidated_rounding.py"):
+            with self.subTest(script=script):
+                project = function(script, "profile_khr_mixed_rounding_plan")
+                supported = function(script, "profile_khr_invoice_supported")
+                env = project.__globals__
+                env["json"] = json
+                env["frappe"].db = SimpleNamespace(get_value=get_value)
+                env["frappe"].get_doc = lambda dt, name: docs[(dt, name)]
+                env["frappe"].get_all = lambda *args, **kwargs: []
+                diagnostic = {}
+                plan = project(current, [mixed], candidate, 4100, "OPEN", supported, diagnostic)
+                self.assertIsNotNone(plan, diagnostic)
+                self.assertEqual(plan["cash_native"], 3100)
+                self.assertEqual(plan["clearing_base"], 0.76)
+                self.assertEqual(plan["final_cash_base"], 0.75)
+                self.assertEqual(plan["base_payable"], 1.51)
+                self.assertEqual(plan["difference_base"], -0.01)
+                self.assertEqual(plan["base_rounding_adjustment"], -0.01)
+                # Submitted candidate must be equally eligible at closing.
+                current.docstatus = 1
+                self.assertEqual(project(current, [mixed], candidate, 4100, "OPEN", supported), plan)
+                current.docstatus = 0
+                # No source from a different opening, no changed clearing journal.
+                wrong = json.loads(mixed.custom_bcn_tender_details)
+                wrong["opening_entry"] = "OTHER"
+                old = mixed.custom_bcn_tender_details
+                mixed.custom_bcn_tender_details = json.dumps(wrong)
+                self.assertIsNone(project(current, [mixed], candidate, 4100, "OPEN", supported))
+                mixed.custom_bcn_tender_details = old
+                docs[("Journal Entry","JE1")].accounts[0].credit = 0.75
+                self.assertIsNone(project(current, [mixed], candidate, 4100, "OPEN", supported))
+                docs[("Journal Entry","JE1")].accounts[0].credit = 0.76
+                # Partial deployment must reject the fallback.
+                env["frappe"].db.get_value = lambda *args, **kwargs: None
+                self.assertIsNone(project(current, [mixed], candidate, 4100, "OPEN", supported))
+
+        # Run the actual Sales Invoice Before Submit script with separate
+        # globals/locals as Frappe safe_exec does; verify the GL-facing fields.
+        current.docstatus = 1
+        docs[("POS Invoice", "MIX")] = mixed
+        docs[("POS Invoice", "CASH")] = current
+        merged_items = []
+        for src in (mixed, current):
+            src.outstanding_amount = 0
+            original = src.items[0]
+            original.name = src.name + "-ROW"
+            original.item_code = "SD-0001"
+            original.uom = "Nos"
+            original.warehouse = "Store"
+            original.qty = 1
+            original.stock_qty = 1
+            original.conversion_factor = 1
+            merged_items.append(Row(**vars(original), pos_invoice=src.name, pos_invoice_item=original.name))
+        merged = Row(is_pos=1, is_consolidated=1, currency="KHR", is_return=0, pos_profile="Shop2",
+            company="SDS", customer="Walk In KHR", debit_to="AR", cost_center="CC", conversion_rate=0.000243902,
+            grand_total=6200, net_total=6200, rounded_total=6200, base_net_total=1.52,
+            base_grand_total=1.52, base_rounded_total=1.52, base_paid_amount=1.52,
+            paid_amount=6200, taxes=[], items=merged_items, discount_amount=0, loyalty_amount=0,
+            change_amount=0, base_change_amount=0, rounding_adjustment=0, base_rounding_adjustment=0,
+            write_off_amount=0, base_write_off_amount=0, total_advance=0, remarks="",
+            precision=lambda field: 2, payments=[
+                Row(mode_of_payment="Cash KHR", account="Cash", type="Cash", amount=3100, base_amount=0.76),
+                Row(mode_of_payment="BCN POS Clearing", account="Clearing", type="General", amount=3100, base_amount=0.76)])
+        frappe = SimpleNamespace(utils=SimpleNamespace(flt=flt, cint=lambda v: int(v or 0)),
+            throw=reject, db=SimpleNamespace(get_value=get_value),
+            get_doc=lambda dt, name: docs[(dt, name)], get_all=lambda *args, **kwargs: [])
+        code = (ROOT / "docs" / "bcn_khr_consolidated_rounding.py").read_text()
+        exec(compile(code, "hook", "exec"), {"frappe": frappe, "json": json}, {"doc": merged})
+        self.assertEqual(merged.payments[0].base_amount, 0.75)
+        self.assertEqual(merged.payments[0].amount, 3100)
+        self.assertEqual(merged.payments[1].base_amount, 0.76)
+        self.assertEqual(merged.base_paid_amount, 1.51)
+        self.assertEqual(merged.base_net_total, 1.52)
+        self.assertEqual(merged.base_rounded_total, 1.51)
+        self.assertEqual(merged.base_rounding_adjustment, -0.01)
+        self.assertEqual(merged.outstanding_amount, 0)
+
     def test_native_khr_cash_projection_fallback(self):
         # Two 3,100 KHR sales are each USD 0.76, but consolidated cash is USD 1.51.
         for script in (*SCRIPTS, "bcn_pos_clearing_invoice_submit_guard.py"):

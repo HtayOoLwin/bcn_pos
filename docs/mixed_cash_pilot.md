@@ -133,3 +133,37 @@ allows it and all ledger/shift checks pass. The invoice records the actual
 native amount and the signed KHR rounding difference in tender metadata;
 closing reconciles the actual signed split_net. Test both currencies and
 the closing GL in a test site before rollout.
+
+## Mixed KHR consolidation fallback v2.1
+
+Install the matching versions of the following five Server Scripts together:
+- `bcn_pos_complete_payment`
+- `bcn_pos_sync_offline_sales`
+- `bcn_pos_shift`
+- BCN POS Clearing Invoice Submit Guard (POS Invoice / Before Submit)
+- BCN KHR Consolidated Rounding (Sales Invoice / Before Submit)
+
+The fifth script includes the existing native-cash v1 logic and v2.1 mixed
+cash/clearing handling supplied by the user. Do not downgrade it to v1.
+The v2.1 proof must be deployed on all five scripts. It is separate from
+the optional customer-facing rounded-change policy.
+
+A single fully paid native KHR cash sale may follow already-submitted
+clearing sales for the same customer, user, company, opening, currency,
+exchange rate, receivable and accounting dimensions. The standard
+projection is tried first. If it fails, the narrow v2.1 plan may accept
+a verified one-cent adjustment to the **consolidated Cash KHR base row**
+only. The original POS Invoice, native cash, customer amount, clearing
+base and submitted clearing journals do not change. The closing summary
+uses the same proof and the Sales Invoice hook independently verifies
+source rows before applying the base-only rounding. The linked Company
+USD Round Off Account and Cost Center must be valid. All other mismatch
+cases remain blocked and return a more specific diagnostic.
+
+Example: a clearing invoice for KHR 3100 and a native Cash KHR sale for
+KHR 3100 each record USD 0.76; merged payable USD 1.51, clearing remains
+USD 0.76, final Cash KHR base USD 0.75, native cash remains KHR 3100.
+Never delete a failed offline sale or alter its UUID, tender, historical
+date, or opening reference. After script deployment retry the original
+outbox entry. Actual ERPNext posting/GL and closing must be checked on
+the test site; mock tests do not verify ERPNext consolidation internals.

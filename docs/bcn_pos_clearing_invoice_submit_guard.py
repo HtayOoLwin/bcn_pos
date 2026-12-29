@@ -69,6 +69,194 @@ def profile_khr_cash_rounding_ready(invoice, candidate):
         and center and center.company == invoice.company and not center.is_group)
 
 
+# BCN mixed KHR cash rounding v2.1
+def profile_khr_mixed_rounding_plan(invoice, prior_invoices, candidate, rate, opening_name, invoice_supported, diagnostic=None):
+    # Narrow lane: full single-mode sales, Cash KHR plus USD clearing.
+    # Preserve clearing and its paired journals exactly; the only adjustment
+    # is a bounded company-currency value on the native Cash KHR row.
+    if not opening_name or not invoice.get("debit_to") or len(candidate) != 1 or candidate[0]["mode"] != "Cash KHR":
+        if diagnostic is not None:
+            diagnostic["reason"] = "candidate must be single native KHR cash with receivable account"
+        return None
+    for method in ("bcn_pos_complete_payment", "bcn_pos_sync_offline_sales", "bcn_pos_shift"):
+        installed = frappe.db.get_value("Server Script", {"api_method": method, "disabled": 0}, "script")
+        if not installed or "BCN mixed KHR cash rounding v2.1" not in installed:
+            if diagnostic is not None:
+                diagnostic["reason"] = "API revision missing: " + method + ""
+            return None
+    for name in ("BCN POS Clearing Invoice Submit Guard", "BCN KHR Consolidated Rounding"):
+        installed = frappe.db.get_value("Server Script", name, ["disabled", "script", "script_type", "reference_doctype", "doctype_event"], as_dict=True)
+        expected_doctype = "Sales Invoice" if name == "BCN KHR Consolidated Rounding" else "POS Invoice"
+        if (not installed or installed.disabled or installed.script_type != "DocType Event"
+                or installed.reference_doctype != expected_doctype or installed.doctype_event != "Before Submit"
+                or "BCN mixed KHR cash rounding v2.1" not in (installed.script or "")):
+            if diagnostic is not None:
+                diagnostic["reason"] = "event revision missing: " + name + ""
+            return None
+    company = frappe.get_doc("Company", invoice.company)
+    profile = frappe.get_doc("POS Profile", invoice.pos_profile)
+    opening = frappe.get_doc("POS Opening Entry", opening_name)
+    if (company.default_currency != "USD" or profile.company != invoice.company or profile.get("disable_rounded_total")
+            or opening.company != invoice.company or opening.pos_profile != invoice.pos_profile
+            or opening.get("custom_bcn_cash_snapshot")
+            or not company.get("custom_default_pos_clearing_account") or not company.round_off_account or not company.round_off_cost_center):
+        if diagnostic is not None:
+            diagnostic["reason"] = "company, profile, opening or round-off configuration differs"
+        return None
+    cash_name = candidate[0]["account"]
+    clearing_name = company.custom_default_pos_clearing_account
+    if not cash_name or cash_name == clearing_name:
+        if diagnostic is not None:
+            diagnostic["reason"] = "cash and clearing accounts must be distinct"
+        return None
+    # Standard shift logic already supports a legacy zero opening without a
+    # snapshot. Require exactly one explicit Cash KHR row, never invent cash.
+    opening_rows = [r for r in opening.balance_details if r.mode_of_payment == "Cash KHR"]
+    if len(opening_rows) != 1 or opening_rows[0].get("opening_amount") is None:
+        if diagnostic is not None:
+            diagnostic["reason"] = "missing or duplicate Cash KHR opening row"
+        return None
+    base_opening = frappe.utils.flt(opening_rows[0].opening_amount)
+    snapshot_text = opening.get("custom_bcn_native_cash_snapshot")
+    if snapshot_text:
+        native_snapshot = json.loads(snapshot_text)
+        native_opening = frappe.utils.flt(native_snapshot.get("native_opening"))
+        snapshot_rate = frappe.utils.flt(native_snapshot.get("usd_to_khr"))
+        if (native_snapshot.get("version") != 1 or native_snapshot.get("account") != cash_name
+                or native_snapshot.get("currency") != "KHR" or snapshot_rate <= 0
+                or native_opening < 0 or native_opening != frappe.utils.flt(native_opening, 0)
+                or frappe.utils.flt(native_snapshot.get("base_opening"), 2) != base_opening
+                or frappe.utils.flt(native_opening / snapshot_rate, 2) != base_opening):
+            if diagnostic is not None:
+                diagnostic["reason"] = "native opening snapshot differs from opening balance"
+            return None
+    elif base_opening != 0:
+        if diagnostic is not None:
+            diagnostic["reason"] = "nonzero opening requires native cash snapshot"
+        return None
+    for mode in ("Cash KHR", "BCN POS Clearing"):
+        account_name = cash_name if mode == "Cash KHR" else clearing_name
+        account = frappe.get_doc("Account", account_name)
+        mop = frappe.get_doc("Mode of Payment", mode)
+        mapped = [r.default_account for r in mop.accounts if r.company == invoice.company]
+        if (account.company != invoice.company or account.root_type != "Asset" or account.is_group or account.disabled
+                or account.account_currency != ("KHR" if mode == "Cash KHR" else "USD")
+                or account.account_type != ("Cash" if mode == "Cash KHR" else "Bank")
+                or not mop.enabled or mop.type != ("Cash" if mode == "Cash KHR" else "General")
+                or mapped != [account_name]):
+            if diagnostic is not None:
+                diagnostic["reason"] = "payment mode or account mapping invalid: " + mode + ""
+            return None
+    round_account = frappe.get_doc("Account", company.round_off_account)
+    center = frappe.get_doc("Cost Center", company.round_off_cost_center)
+    receivable = frappe.get_doc("Account", invoice.debit_to)
+    if (round_account.company != invoice.company or round_account.account_currency != "USD"
+            or round_account.root_type not in ("Income", "Expense") or round_account.is_group or round_account.disabled
+            or center.company != invoice.company or center.is_group or receivable.company != invoice.company
+            or receivable.account_type != "Receivable" or receivable.account_currency not in ("USD", "KHR")
+            or receivable.is_group or receivable.disabled):
+        if diagnostic is not None:
+            diagnostic["reason"] = "round-off, cost center or receivable configuration invalid"
+        return None
+    conversion = frappe.utils.flt(invoice.conversion_rate)
+    dims = ["cost_center", "project"]
+    for dimension in frappe.get_all("Accounting Dimension", filters={"disabled": 0}, fields=["fieldname"]):
+        if dimension.fieldname not in dims:
+            dims.append(dimension.fieldname)
+    groups = {"Cash KHR": {"native": 0, "base": 0}, "BCN POS Clearing": {"native": 0, "base": 0}}
+    for source in list(prior_invoices) + [invoice]:
+        if (not invoice_supported(source, rate) or source.company != invoice.company
+                or source.customer != invoice.customer or source.pos_profile != invoice.pos_profile
+                or source.get("debit_to") != invoice.debit_to or frappe.utils.flt(source.conversion_rate) != conversion
+                or any(source.get(d) != invoice.get(d) for d in dims)
+                or source.get("is_internal_customer") or source.get("is_internal_invoice") or frappe.utils.flt(source.get("total_advance"))
+                or (source is not invoice and (source.docstatus != 1 or source.owner != opening.user
+                    or source.get("consolidated_invoice") or frappe.utils.flt(source.get("outstanding_amount"))))):
+            if diagnostic is not None:
+                diagnostic["reason"] = "source invoice or accounting dimensions differ: " + (source.get("name") or "draft") + ""
+            return None
+        rows = candidate if source is invoice else [{"mode": p.mode_of_payment, "account": p.account,
+            "type": p.type, "native": frappe.utils.flt(p.amount), "base": frappe.utils.flt(p.base_amount, 2)}
+            for p in source.payments if p.amount or p.base_amount]
+        if len(rows) != 1:
+            if diagnostic is not None:
+                diagnostic["reason"] = "source must have one payment row: " + (source.get("name") or "draft") + ""
+            return None
+        row = rows[0]
+        mode = row["mode"]
+        if mode not in groups or row["account"] != (cash_name if mode == "Cash KHR" else clearing_name):
+            if diagnostic is not None:
+                diagnostic["reason"] = "source payment account not supported"
+            return None
+        if (row["type"] != ("Cash" if mode == "Cash KHR" else "General")
+                or row["native"] != frappe.utils.flt(source.grand_total) or row["native"] <= 0
+                or row["native"] != frappe.utils.flt(row["native"], 0)
+                or row["base"] != frappe.utils.flt(source.base_grand_total, 2)
+                or row["base"] != frappe.utils.flt(row["native"] * conversion, 2)):
+            if diagnostic is not None:
+                diagnostic["reason"] = "source payment currency conversion differs"
+            return None
+        if source is not invoice or source.get("docstatus") == 1:
+            detail = json.loads(source.get("custom_bcn_tender_details") or "{}")
+            if source.owner != opening.user or source.get("consolidated_invoice"):
+                if diagnostic is not None:
+                    diagnostic["reason"] = "source owner or consolidation status differs"
+                return None
+            if detail.get("opening_entry") != opening_name:
+                if diagnostic is not None:
+                    diagnostic["reason"] = "source opening entry differs"
+                return None
+            if mode == "BCN POS Clearing":
+                if (detail.get("strategy") != "bcn_mixed_currency_v1" or not detail.get("journal_entry")
+                        or not detail.get("request_id") or detail.get("accounts", {}).get(mode) != clearing_name
+                        or frappe.utils.flt(detail.get("base_payable"), 2) != row["base"]):
+                    if diagnostic is not None:
+                        diagnostic["reason"] = "source clearing journal metadata differs"
+                    return None
+                journal = frappe.get_doc("Journal Entry", detail["journal_entry"])
+                if (journal.company != invoice.company or journal.docstatus != 1
+                        or journal.user_remark != "BCN POS Mixed Cash: " + source.name + " / " + detail["request_id"]):
+                    if diagnostic is not None:
+                        diagnostic["reason"] = "source clearing journal not submitted or reference differs"
+                    return None
+                clearing_lines = [j for j in journal.accounts if j.account == clearing_name]
+                if (len(clearing_lines) != 1 or frappe.utils.flt(clearing_lines[0].debit)
+                        or frappe.utils.flt(clearing_lines[0].credit, 2) != row["base"]
+                        or frappe.utils.flt(clearing_lines[0].credit_in_account_currency, 2) != row["base"]):
+                    if diagnostic is not None:
+                        diagnostic["reason"] = "source clearing journal amount differs"
+                    return None
+        groups[mode]["native"] = groups[mode]["native"] + row["native"]
+        groups[mode]["base"] = groups[mode]["base"] + row["base"]
+    cash = groups["Cash KHR"]
+    clearing = groups["BCN POS Clearing"]
+    if not cash["native"] or not clearing["native"]:
+        if diagnostic is not None:
+            diagnostic["reason"] = "both native cash and clearing sources required"
+        return None
+    clearing_base = frappe.utils.flt(clearing["base"], 2)
+    if frappe.utils.flt(clearing["native"] * conversion, 2) != clearing_base:
+        if diagnostic is not None:
+            diagnostic["reason"] = "merged clearing valuation would change"
+        return None
+    cash_base = frappe.utils.flt(cash["base"], 2)
+    standard_cash = frappe.utils.flt(cash["native"] * conversion, 2)
+    native_total = cash["native"] + clearing["native"]
+    target = frappe.utils.flt(native_total * conversion, 2)
+    final_cash = frappe.utils.flt(target - clearing_base, 2)
+    item_base = frappe.utils.flt(cash_base + clearing_base, 2)
+    delta = frappe.utils.flt(final_cash - cash_base, 2)
+    adjustment = frappe.utils.flt(target - item_base, 2)
+    if (not delta or abs(delta) > 0.01 or abs(adjustment) > 0.01 or final_cash <= 0
+            or abs(frappe.utils.flt(final_cash - standard_cash, 2)) > 0.01):
+        if diagnostic is not None:
+            diagnostic["reason"] = "cash rounding exceeds verified one-cent limit"
+        return None
+    return {"cash_account": cash_name, "clearing_account": clearing_name, "cash_native": cash["native"],
+        "clearing_native": clearing["native"], "cash_base": cash_base, "clearing_base": clearing_base,
+        "standard_cash_base": standard_cash, "final_cash_base": final_cash, "native_total": native_total,
+        "base_item_total": item_base, "base_payable": target, "difference_base": delta, "base_rounding_adjustment": adjustment}
+
 def profile_khr_projection(invoice, prior_invoices, candidate, rate, invoice_supported, allow_native_cash_rounding=False):
     # ERPNext merges payment rows by mode/account. Do not accept a tender
     # that would make the resulting company-currency ledger inconsistent.
@@ -424,5 +612,9 @@ if doc.currency == "KHR" and doc.pos_profile:
             "base": frappe.utils.flt(p.base_amount, 2)} for p in doc.payments if p.amount or p.base_amount]
         if not profile_khr_projection(doc, prior_khr, candidate, rate, profile_khr_invoice_supported,
                 profile_khr_cash_rounding_ready(doc, candidate)):
-            frappe.throw("KHR payment would cause a consolidation rounding difference. Change tender amounts or close shift first.")
+            diagnostic = {}
+            plan = profile_khr_mixed_rounding_plan(doc, prior_khr, candidate, rate, details.get("opening_entry"),
+                profile_khr_invoice_supported, diagnostic)
+            if not plan:
+                frappe.throw("KHR payment would cause a consolidation rounding difference. " + diagnostic.get("reason", "Unsupported rounding group"))
 
