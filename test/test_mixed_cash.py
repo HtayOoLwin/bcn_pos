@@ -521,6 +521,113 @@ class ProfileSplitSettlementTest(unittest.TestCase):
         self.assertEqual(merged.base_rounding_adjustment, -0.02)
         self.assertEqual(merged.outstanding_amount, 0)
 
+    def test_row_rounded_17200_tender_and_consolidation(self):
+        # Screenshot: 3 bananas * 1600 and 4 apples * 3100. Row bases
+        # 1.17 + 3.02 = 4.19, aggregate payment base = 4.20.
+        company = Row(default_currency="USD", custom_default_pos_clearing_account="Clearing",
+            round_off_account="Round", round_off_cost_center="CC")
+        profile = Row(company="SDS", disable_rounded_total=0, payments=[
+            Row(mode_of_payment=m) for m in ("Cash KHR","KHQR","BCN POS Clearing")])
+        opening = Row(company="SDS", pos_profile="Shop2", user="cashier")
+        def account(unit, kind, root="Asset"):
+            return Row(company="SDS", root_type=root, account_currency=unit,
+                account_type=kind, is_group=0, disabled=0)
+        docs = {
+            ("Company","SDS"):company, ("POS Profile","Shop2"):profile,
+            ("POS Opening Entry","OPEN"):opening, ("Account","Cash"):account("KHR","Cash"),
+            ("Account","KHQR"):account("KHR","Bank"), ("Account","Clearing"):account("USD","Bank"),
+            ("Account","Round"):account("USD","","Expense"), ("Account","AR"):account("USD","Receivable"),
+            ("Cost Center","CC"):Row(company="SDS",is_group=0)
+        }
+        for mode, ledger, kind in (("Cash KHR","Cash","Cash"),("KHQR","KHQR","Bank"),
+                ("BCN POS Clearing","Clearing","General")):
+            docs[("Mode of Payment",mode)] = Row(enabled=1,type=kind,accounts=[Row(company="SDS",default_account=ledger)])
+        def get_value(dt, lookup, fields, **kwargs):
+            if isinstance(lookup,dict):
+                return "BCN KHR row settlement v1"
+            return Row(disabled=0,script="BCN KHR row settlement v1",script_type="DocType Event",
+                doctype_event="Before Submit",reference_doctype="Sales Invoice" if lookup=="BCN KHR Consolidated Rounding" else "POS Invoice")
+        items = [Row(name="ROW1",item_code="SD-0002",uom="Nos",warehouse="Store",qty=3,stock_qty=3,
+                     conversion_factor=1,net_amount=4800,base_net_amount=1.17),
+                 Row(name="ROW2",item_code="SD-0001",uom="Nos",warehouse="Store",qty=4,stock_qty=4,
+                     conversion_factor=1,net_amount=12400,base_net_amount=3.02)]
+        current = Row(name="ROW-SALE",company="SDS",currency="KHR",customer="Walk In KHR",
+            owner="cashier",docstatus=0,pos_profile="Shop2",debit_to="AR",cost_center="CC",
+            grand_total=17200,net_total=17200,rounded_total=17200,conversion_rate=0.000243902,
+            base_grand_total=4.19,base_net_total=4.19,base_rounded_total=4.19,paid_amount=17200,
+            base_paid_amount=4.20,outstanding_amount=0,is_return=0,taxes=[],items=items)
+        frappe = SimpleNamespace(utils=SimpleNamespace(flt=flt,cint=lambda v:int(v or 0)),throw=reject,
+            db=SimpleNamespace(get_value=get_value),get_doc=lambda dt,n:docs[(dt,n)],get_all=lambda *args,**kwargs:[])
+        cases = [
+            [{"mode":"Cash KHR","account":"Cash","type":"Cash","native":17200,"base":4.20}],
+            [{"mode":"KHQR","account":"KHQR","type":"Bank","native":17200,"base":4.20}],
+            [{"mode":"BCN POS Clearing","account":"Clearing","type":"General","native":17200,"base":4.20}],
+            [{"mode":"Cash KHR","account":"Cash","type":"Cash","native":4800,"base":1.17},
+             {"mode":"KHQR","account":"KHQR","type":"Bank","native":12400,"base":3.02}],
+            [{"mode":"Cash KHR","account":"Cash","type":"Cash","native":4100,"base":1.00},
+             {"mode":"KHQR","account":"KHQR","type":"Bank","native":13100,"base":3.20}],
+        ]
+        for script in (*SCRIPTS,"bcn_pos_clearing_invoice_submit_guard.py","bcn_pos_shift.py","bcn_khr_consolidated_rounding.py"):
+            supported = function(script,"profile_khr_row_supported")
+            ready = function(script,"profile_khr_row_ready")
+            plan_for = function(script,"profile_khr_row_plan")
+            for fn in (supported,ready,plan_for):
+                fn.__globals__.update(frappe=frappe,json=json)
+            self.assertTrue(supported(current,4100))
+            for i, candidate in enumerate(cases):
+                diagnostic={}
+                plan = plan_for(current,[],candidate,4100,"OPEN",supported,ready,diagnostic)
+                if i==3:
+                    self.assertIsNone(plan)
+                else:
+                    self.assertIsNotNone(plan,(script,diagnostic))
+                    self.assertEqual(plan["base_item_total"],4.19)
+                    self.assertEqual(plan["base_payable"],4.20)
+                    self.assertEqual(plan["base_rounding_adjustment"],0.01)
+            # Unverified source line base or payment base is not accepted.
+            current.items[0].base_net_amount=1.18
+            self.assertFalse(supported(current,4100))
+            current.items[0].base_net_amount=1.17
+            bad = [dict(cases[1][0],base=4.19)]
+            self.assertIsNone(plan_for(current,[],bad,4100,"OPEN",supported,ready,{}))
+
+        # Execute the actual merged Sales Invoice hook for each viable lane.
+        code=(ROOT/"docs"/"bcn_khr_consolidated_rounding.py").read_text()
+        current.docstatus=1
+        docs[("POS Invoice",current.name)]=current
+        docs[("Journal Entry","JE")]=Row(company="SDS",docstatus=1,user_remark="BCN POS Mixed Cash: ROW-SALE / req",
+            accounts=[Row(account="Clearing",debit=0,credit=4.20,credit_in_account_currency=4.20)])
+        for i in (0,1,2,4):
+            candidate=cases[i]
+            current.payments=[Row(mode_of_payment=p["mode"],account=p["account"],type=p["type"],
+                amount=p["native"],base_amount=p["base"]) for p in candidate]
+            current.custom_bcn_tender_details=json.dumps({"opening_entry":"OPEN","request_id":"req","base_payable":4.20,
+                "strategy":"bcn_mixed_currency_v1" if i==2 else "bcn_profile_direct_v2",
+                "accounts":{"BCN POS Clearing":"Clearing"},"journal_entry":"JE"})
+            merged=Row(is_pos=1,is_consolidated=1,currency="KHR",is_return=0,pos_profile="Shop2",company="SDS",
+                customer=current.customer,debit_to="AR",cost_center="CC",conversion_rate=current.conversion_rate,
+                grand_total=17200,net_total=17200,rounded_total=17200,base_net_total=4.19,base_grand_total=4.19,
+                base_rounded_total=4.19,base_paid_amount=4.20,paid_amount=17200,taxes=[],remarks="",
+                items=[Row(**vars(item),pos_invoice=current.name,pos_invoice_item=item.name) for item in items],
+                payments=[Row(**vars(p)) for p in current.payments],precision=lambda field:2)
+            exec(compile(code,"row_hook","exec"),{"frappe":frappe,"json":json},{"doc":merged})
+            self.assertEqual(merged.base_rounded_total,4.20)
+            self.assertEqual(merged.base_rounding_adjustment,0.01)
+            self.assertEqual(merged.base_net_total,4.19)
+            self.assertEqual(merged.base_paid_amount,4.20)
+            self.assertEqual(merged.outstanding_amount,0)
+            self.assertEqual([vars(p) for p in current.payments],[vars(p) for p in merged.payments])
+        # Consecutive clearing sales may not modify paired clearing base.
+        current.payments=[Row(mode_of_payment="BCN POS Clearing",account="Clearing",type="General",amount=17200,base_amount=4.20)]
+        current.custom_bcn_tender_details=json.dumps({"opening_entry":"OPEN","request_id":"req","base_payable":4.20,
+            "strategy":"bcn_mixed_currency_v1","accounts":{"BCN POS Clearing":"Clearing"},"journal_entry":"JE"})
+        nxt=Row(**vars(current))
+        nxt.docstatus=0
+        nxt.name="NEXT"
+        diagnostic={}
+        self.assertIsNone(plan_for(nxt,[current],cases[2],4100,"OPEN",supported,ready,diagnostic))
+        self.assertIn("aggregate payment rounding",diagnostic.get("reason",""))
+
     def test_native_khr_cash_projection_fallback(self):
         # Two 3,100 KHR sales are each USD 0.76, but consolidated cash is USD 1.51.
         for script in (*SCRIPTS, "bcn_pos_clearing_invoice_submit_guard.py"):

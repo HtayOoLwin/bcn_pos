@@ -172,3 +172,29 @@ Never delete a failed offline sale or alter its UUID, tender, historical
 date, or opening reference. After script deployment retry the original
 outbox entry. Actual ERPNext posting/GL and closing must be checked on
 the test site; mock tests do not verify ERPNext consolidation internals.
+
+
+## KHR row settlement v1 (online profile methods)
+
+Deploy the same five checkout/shift/guard/rounding scripts with the
+BCN KHR row settlement v1 marker. A verified untaxed one-cent row-rounded
+KHR bill may use configured Cash USD, Cash KHR, KHQR or split methods.
+Source item base amounts are preserved. The payable is the converted native
+total. For a source group containing row-rounded invoices, every merged
+payment-account base must equal its recorded source base, and the combined
+payment base must equal the aggregate converted payable. Clearing journals
+and bank payment balances are never adjusted. The source line rounding errors
+prove the base-only revenue-to-payable difference. The Sales Invoice hook
+checks all merged source rows before updating base_rounded_total and
+base_rounding_adjustment; native invoice amounts remain unchanged.
+
+Example: KHR 4800 + 12400 = 17200 at 4100 KHR/USD; item base 1.17 + 3.02
+= 4.19 USD, payable 4.20 USD, base rounding +0.01 USD. Exact KHR KHQR,
+cross-currency clearing, and compatible split tender are eligible. A split
+whose independently converted payment bases total 4.19 instead of 4.20
+is still rejected. Multiple clearing sales whose aggregated base differs
+from the recorded clearing journals are also still rejected. These are
+intentional safety constraints, not a blanket unrestricted mixed-payment
+solution. Cached offline prices do not gain new eligibility; sync validates
+the original tender and current group. Actual ERPNext posting and GL
+reconciliation must be tested on the test site.
